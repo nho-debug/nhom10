@@ -1,0 +1,246 @@
+const express = require('express');
+const pool = require('../../config/db');
+const { delCacheByPrefix } = require('../../config/redis');
+const { authMiddleware, adminMiddleware, optionalAuthMiddleware } = require('../../middlewares/authMiddleware');
+const { sendSuccess, sendError } = require('../../utils/response');
+const ordersService = require('./orders.service');
+
+const router = express.Router();
+
+const ALLOWED_TRANSITIONS = {
+  PENDING: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['PACKING', 'CANCELLED'],
+  PACKING: ['SHIPPING', 'CANCELLED'],
+  SHIPPING: ['COMPLETED'],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
+router.post('/', optionalAuthMiddleware, async (req, res, next) => {
+  try {
+    const order = await ordersService.createOrder(req.user ? req.user.id : null, req.body);
+    return sendSuccess(res, {
+      status: 201,
+      message: 'Đặt hàng thành công',
+      data: order,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/my', authMiddleware, async (req, res, next) => {
+  try {
+    const statusFilter = req.query.status ? String(req.query.status).trim().toUpperCase() : null;
+    const codeFilter = req.query.orderCode ? String(req.query.orderCode).trim().toUpperCase() : null;
+
+    const where = ['o.user_id = ?'];
+    const params = [req.user.id];
+
+    if (statusFilter) {
+      where.push('o.order_status = ?');
+      params.push(statusFilter);
+    }
+    if (codeFilter) {
+      where.push('UPPER(o.order_code) LIKE ?');
+      params.push(`%${codeFilter}%`);
+    }
+
+    const [rows] = await pool.query(
+      `SELECT o.id, o.order_code, o.recipient_name, o.recipient_phone, o.shipping_address,
+              o.subtotal_amount, o.discount_amount, o.total_amount,
+              o.payment_method, o.payment_status, o.order_status, o.cancel_reason, o.created_at,
+              COUNT(od.id) AS item_count,
+              GROUP_CONCAT(CONCAT(od.product_name_snapshot, ' (x', od.quantity, ')') ORDER BY od.id ASC SEPARATOR ', ') AS items_summary
+       FROM orders o
+       LEFT JOIN order_details od ON od.order_id = o.id
+       WHERE ${where.join(' AND ')}
+       GROUP BY o.id
+       ORDER BY o.id DESC`,
+      params
+    );
+    return sendSuccess(res, {
+      message: 'Lấy danh sách đơn hàng của bạn thành công',
+      data: rows,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:identifier', authMiddleware, async (req, res, next) => {
+  try {
+    const raw = String(req.params.identifier || '').trim();
+    if (!raw) {
+      return sendError(res, { status: 400, message: 'Mã đơn hàng không hợp lệ' });
+    }
+
+    const isNumericId = /^\d+$/.test(raw);
+    const [orders] = await pool.query(
+      isNumericId
+        ? 'SELECT * FROM orders WHERE id = ? LIMIT 1'
+        : 'SELECT * FROM orders WHERE UPPER(order_code) = ? LIMIT 1',
+      [isNumericId ? Number(raw) : raw.toUpperCase()]
+    );
+
+    if (orders.length === 0) {
+      return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng' });
+    }
+
+    const order = orders[0];
+    let isAdmin = false;
+    if (req.user.role === 'ADMIN') {
+      const [adminRows] = await pool.query('SELECT role, is_active FROM users WHERE id = ? LIMIT 1', [Number(req.user.id)]);
+      isAdmin = Boolean(adminRows.length && adminRows[0].role === 'ADMIN' && Number(adminRows[0].is_active) === 1);
+    }
+    const isOwner = order.user_id !== null && Number(order.user_id) === Number(req.user.id);
+    if (!isAdmin && !isOwner) {
+      return sendError(res, { status: 403, message: 'Bạn không có quyền truy cập đơn hàng này' });
+    }
+
+    const [items] = await pool.query(
+      `SELECT id, product_id, variant_id, product_name_snapshot, variant_spec_snapshot,
+              quantity, unit_price, line_total
+       FROM order_details
+       WHERE order_id = ?
+       ORDER BY id ASC`,
+      [order.id]
+    );
+
+    const [txRows] = await pool.query(
+      `SELECT transaction_ref, transfer_content, amount, status, verified_at, created_at
+       FROM payment_transactions
+       WHERE order_id = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+      [order.id]
+    );
+
+    return sendSuccess(res, {
+      message: 'Lấy chi tiết đơn hàng thành công',
+      data: {
+        id: order.id,
+        orderCode: order.order_code,
+        userId: order.user_id,
+        recipientName: order.recipient_name,
+        recipientPhone: order.recipient_phone,
+        recipientEmail: order.recipient_email,
+        shippingAddress: order.shipping_address,
+        note: order.note,
+        subtotalAmount: Number(order.subtotal_amount),
+        discountAmount: Number(order.discount_amount),
+        totalAmount: Number(order.total_amount),
+        paymentMethod: order.payment_method,
+        paymentStatus: order.payment_status,
+        orderStatus: order.order_status,
+        cancelReason: order.cancel_reason,
+        createdAt: order.created_at,
+        items,
+        latestPaymentTx: txRows[0] || null,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/admin/:identifier', authMiddleware, adminMiddleware, async (req, res, next) => {
+  try {
+    const raw = String(req.params.identifier || '').trim();
+    if (!raw) return sendError(res, { status: 400, message: 'Mã đơn hàng không hợp lệ.' });
+    const isNumericId = /^\d+$/.test(raw);
+    const [orders] = await pool.query(isNumericId ? 'SELECT * FROM orders WHERE id = ? LIMIT 1' : 'SELECT * FROM orders WHERE UPPER(order_code) = ? LIMIT 1', [isNumericId ? Number(raw) : raw.toUpperCase()]);
+    if (!orders.length) return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng.' });
+    const order = orders[0];
+    const [[items], [transactions]] = await Promise.all([
+      pool.query(`SELECT id, product_id, variant_id, product_name_snapshot, variant_spec_snapshot, quantity, unit_price, line_total FROM order_details WHERE order_id = ? ORDER BY id ASC`, [order.id]),
+      pool.query(`SELECT transaction_ref, transfer_content, amount, status, verified_at, created_at FROM payment_transactions WHERE order_id = ? ORDER BY id DESC LIMIT 1`, [order.id]),
+    ]);
+    return sendSuccess(res, { data: {
+      id: order.id, orderCode: order.order_code, userId: order.user_id, recipientName: order.recipient_name,
+      recipientPhone: order.recipient_phone, recipientEmail: order.recipient_email, shippingAddress: order.shipping_address,
+      note: order.note, subtotalAmount: Number(order.subtotal_amount), discountAmount: Number(order.discount_amount),
+      totalAmount: Number(order.total_amount), paymentMethod: order.payment_method, paymentStatus: order.payment_status,
+      orderStatus: order.order_status, cancelReason: order.cancel_reason, createdAt: order.created_at,
+      items, latestPaymentTx: transactions[0] || null,
+    } });
+  } catch (err) { return next(err); }
+});
+
+router.get('/', authMiddleware, adminMiddleware, async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, order_code, recipient_name, recipient_phone, shipping_address,
+              total_amount, payment_method, payment_status, order_status, created_at
+       FROM orders ORDER BY id DESC`
+    );
+    return sendSuccess(res, { data: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res, next) => {
+  const conn = await pool.getConnection();
+  try {
+    const orderId = Number(req.params.id);
+    const { status: nextStatus, cancelReason = null } = req.body || {};
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return sendError(res, { status: 400, message: 'Mã đơn hàng không hợp lệ.' });
+    }
+    if (typeof nextStatus !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOWED_TRANSITIONS, nextStatus)) {
+      return sendError(res, { status: 422, message: 'Trạng thái đơn hàng không hợp lệ.' });
+    }
+    if (cancelReason != null && (typeof cancelReason !== 'string' || cancelReason.trim().length > 255)) {
+      return sendError(res, { status: 422, message: 'Lý do hủy tối đa 255 ký tự.' });
+    }
+
+    await conn.beginTransaction();
+
+    const [orders] = await conn.query('SELECT * FROM orders WHERE id = ? FOR UPDATE', [orderId]);
+    if (orders.length === 0) {
+      await conn.rollback();
+      return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng' });
+    }
+
+    const currentOrder = orders[0];
+    const allowed = ALLOWED_TRANSITIONS[currentOrder.order_status] || [];
+    if (!allowed.includes(nextStatus)) {
+      await conn.rollback();
+      return sendError(res, {
+        status: 409,
+        message: `Không thể chuyển trạng thái từ "${currentOrder.order_status}" sang "${nextStatus}"`,
+      });
+    }
+
+    if (nextStatus === 'CANCELLED') {
+      const [details] = await conn.query('SELECT variant_id, quantity FROM order_details WHERE order_id = ?', [orderId]);
+      for (const d of details) {
+        await conn.query(
+          'UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?',
+          [d.quantity, d.variant_id]
+        );
+      }
+    }
+
+    await conn.query(
+      'UPDATE orders SET order_status = ?, cancel_reason = ? WHERE id = ?',
+      [nextStatus, nextStatus === 'CANCELLED' ? (String(cancelReason || '').trim() || null) : null, orderId]
+    );
+
+    await conn.commit();
+    await delCacheByPrefix('products:');
+
+    return sendSuccess(res, {
+      message: 'Cập nhật trạng thái đơn hàng thành công',
+      data: { id: orderId, orderStatus: nextStatus },
+    });
+  } catch (err) {
+    await conn.rollback();
+    return next(err);
+  } finally {
+    conn.release();
+  }
+});
+
+module.exports = router;
