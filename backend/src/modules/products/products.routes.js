@@ -233,8 +233,8 @@ router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
       });
     }
 
-    const [categoryRows] = await conn.query('SELECT id FROM categories WHERE id = ? AND status = 1 LIMIT 1', [Number(categoryId)]);
-    if (!categoryRows.length) return sendError(res, { status: 422, message: 'Danh mục không tồn tại hoặc đã ngừng sử dụng.' });
+    const [categoryRows] = await conn.query('SELECT id FROM categories WHERE id = ? LIMIT 1', [Number(categoryId)]);
+    if (!categoryRows.length) return sendError(res, { status: 422, message: 'Danh mục không tồn tại.' });
 
     await conn.beginTransaction();
 

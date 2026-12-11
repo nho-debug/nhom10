@@ -28,6 +28,8 @@ export default function OrderTrackingView({ user, onOpenAuth }) {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+  const [detailNotice, setDetailNotice] = useState('');
+  const [orderAction, setOrderAction] = useState('');
   const [qrData, setQrData] = useState(null);
 
   const fetchMyOrders = useCallback(
@@ -61,6 +63,7 @@ export default function OrderTrackingView({ user, onOpenAuth }) {
   const handleOpenDetail = async (identifier) => {
     setDetailLoading(true);
     setDetailError('');
+    setDetailNotice('');
     setQrData(null);
     try {
       const res = await orderApi.getOrderDetail(identifier);
@@ -70,6 +73,35 @@ export default function OrderTrackingView({ user, onOpenAuth }) {
       setDetailError(err.response?.data?.message || 'Không thể tải chi tiết đơn hàng.');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleCustomerOrderAction = async (action) => {
+    if (!selectedOrder || orderAction) return;
+    setOrderAction(action);
+    setDetailError('');
+    setDetailNotice('');
+    setQrData(null);
+    try {
+      const response = action === 'CANCEL'
+        ? await orderApi.cancelMyOrder(selectedOrder.id)
+        : await orderApi.confirmReceived(selectedOrder.id);
+      const updatedOrder = response?.data?.data;
+      if (!updatedOrder) throw new Error('Máy chủ chưa trả về trạng thái đơn hàng mới.');
+      setSelectedOrder((current) => ({
+        ...current,
+        orderStatus: updatedOrder.orderStatus,
+        paymentStatus: updatedOrder.paymentStatus,
+        cancelReason: action === 'CANCEL' ? 'Khách hàng yêu cầu hủy đơn hàng' : current.cancelReason,
+      }));
+      setDetailNotice(response?.data?.message || (action === 'CANCEL' ? 'Đã hủy đơn hàng.' : 'Đã xác nhận nhận hàng.'));
+      await fetchMyOrders();
+    } catch (err) {
+      setDetailError(err.response?.data?.message || (err.request
+        ? 'Không thể kết nối để cập nhật đơn hàng. Vui lòng thử lại.'
+        : err.message || 'Không thể cập nhật đơn hàng. Vui lòng thử lại.'));
+    } finally {
+      setOrderAction('');
     }
   };
 
@@ -312,6 +344,39 @@ export default function OrderTrackingView({ user, onOpenAuth }) {
             </div>
           )}
 
+          {detailNotice && (
+            <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-700">
+              {detailNotice}
+            </div>
+          )}
+          {detailError && (
+            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700">
+              {detailError}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {['PENDING', 'CONFIRMED', 'PACKING'].includes(selectedOrder.orderStatus) && selectedOrder.paymentStatus !== 'PAID' && (
+              <button
+                type="button"
+                disabled={Boolean(orderAction)}
+                onClick={() => handleCustomerOrderAction('CANCEL')}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {orderAction === 'CANCEL' ? 'Đang hủy đơn...' : 'Hủy đơn hàng'}
+              </button>
+            )}
+            {selectedOrder.orderStatus === 'SHIPPING' && (
+              <button
+                type="button"
+                disabled={Boolean(orderAction)}
+                onClick={() => handleCustomerOrderAction('RECEIVED')}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {orderAction === 'RECEIVED' ? 'Đang xác nhận...' : 'Đã nhận hàng'}
+              </button>
+            )}
+          </div>
+
           <div className="grid sm:grid-cols-2 gap-4 text-xs sm:text-sm">
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
               <div className="font-bold text-slate-800 mb-1">Thông tin người nhận</div>
@@ -371,6 +436,7 @@ export default function OrderTrackingView({ user, onOpenAuth }) {
                   <th className="p-2.5 border-b font-semibold">Cấu hình</th>
                   <th className="p-2.5 border-b font-semibold">Đơn giá</th>
                   <th className="p-2.5 border-b font-semibold">SL</th>
+                  <th className="p-2.5 border-b font-semibold">Serial / IMEI</th>
                   <th className="p-2.5 border-b font-semibold">Thành tiền</th>
                 </tr>
               </thead>
@@ -381,6 +447,9 @@ export default function OrderTrackingView({ user, onOpenAuth }) {
                     <td className="p-2.5 text-slate-600">{item.variant_spec_snapshot}</td>
                     <td className="p-2.5">{formatVND(item.unit_price)}</td>
                     <td className="p-2.5">{item.quantity}</td>
+                    <td className="p-2.5">
+                      {item.serialNumbers?.length ? <ul className="space-y-1">{item.serialNumbers.map((serial) => <li key={serial} className="font-mono text-xs text-slate-800">{serial}</li>)}</ul> : <span className="text-xs text-slate-400">Chưa gán</span>}
+                    </td>
                     <td className="p-2.5 font-semibold text-red-600">{formatVND(item.line_total)}</td>
                   </tr>
                 ))}

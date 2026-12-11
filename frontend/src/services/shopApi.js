@@ -12,7 +12,6 @@ export const catalogApi = {
   createCategory: (payload) => api.post('/categories', payload),
   getAdminCategories: () => api.get('/categories/admin'),
   updateCategory: (id, payload) => api.put(`/categories/${id}`, payload),
-  updateCategoryStatus: (id, status) => api.patch(`/categories/${id}/status`, { status }),
   deleteCategory: (id) => api.delete(`/categories/${id}`),
   getProducts: (params) => api.get('/products', { params }),
   getProductFilters: () => api.get('/products/filters'),
@@ -55,6 +54,8 @@ export const orderApi = {
   createOrder: (payload) => api.post('/orders', payload),
   getOrders: () => api.get('/orders'),
   getMyOrders: (params) => api.get('/orders/my', { params }),
+  cancelMyOrder: (id) => api.patch(`/orders/${encodeURIComponent(id)}/cancel`),
+  confirmReceived: (id) => api.patch(`/orders/${encodeURIComponent(id)}/received`),
   getOrderDetail: (identifier) => api.get(`/orders/${encodeURIComponent(identifier)}`),
   updateOrderStatus: (id, payload) => api.patch(`/orders/${id}/status`, payload),
   getAdminOrderDetail: (id) => api.get(`/orders/admin/${encodeURIComponent(id)}`),
@@ -73,6 +74,7 @@ export const warrantyApi = {
   lookup: (q) => api.get('/warranties/lookup', { params: { q } }),
   listAdmin: (q = '') => api.get('/warranties/admin', { params: { q } }),
   create: (payload) => api.post('/warranties/admin', payload),
+  generateOrderSerials: (orderIdentifier) => api.post(`/warranties/admin/orders/${encodeURIComponent(orderIdentifier)}/serials/generate`),
   update: (id, payload) => api.patch(`/warranties/${id}`, payload),
 };
 

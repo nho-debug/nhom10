@@ -42,6 +42,7 @@ export default function ProductDetailModal({
   }, [product?.id, variants]);
 
   if (!product) return null;
+  if (Number(product.status) === 0) return null;
 
   const selectedVariant = variants.find((v) => v.id === selectedVariantId) || variants[0] || null;
   const activePrice = Number(selectedVariant?.price ?? product.effective_price ?? product.base_price ?? 0);
@@ -344,7 +345,6 @@ export default function ProductDetailModal({
                 disabled={isPurchaseBlocked}
                 onClick={() => {
                   onAddToCart(product, selectedVariant, quantity);
-                  onClose();
                 }}
                 className="flex-1 min-w-[140px] py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition"
               >
@@ -356,7 +356,6 @@ export default function ProductDetailModal({
                 disabled={isPurchaseBlocked}
                 onClick={() => {
                   onBuyNow(product, selectedVariant, quantity);
-                  onClose();
                 }}
                 className="flex-1 min-w-[130px] py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition"
               >

@@ -33,7 +33,7 @@ async function listByUser(userId) {
      JOIN products p ON p.id = f.product_id
      LEFT JOIN categories c ON c.id = p.category_id
      LEFT JOIN product_variants pv ON pv.product_id = p.id
-     WHERE f.user_id = ?
+     WHERE f.user_id = ? AND p.status = 1
      GROUP BY f.id, p.id
      ORDER BY f.created_at DESC`,
     [userId]

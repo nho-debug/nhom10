@@ -116,6 +116,15 @@ Sau khi đã nạp `database/seed.sql`, dùng tài khoản phát triển sau đ�
 
 Đây là thông tin đăng nhập mẫu cho môi trường local/dev. Hãy đổi mật khẩu trước khi triển khai hoặc dùng trong môi trường thật.
 
+## Đăng nhập khách hàng mẫu
+
+Sau khi đã nạp `database/seed.sql`, dùng tài khoản sau để kiểm thử luồng khách hàng:
+
+- Email: `test.customer@namthanh.vn`
+- Mật khẩu: `Customer@123`
+
+Tài khoản này có vai trò `CUSTOMER` và chỉ dùng cho môi trường local/dev.
+
 ## Cấu hình môi trường
 
 - Sao chép `backend/.env.example` thành `backend/.env`, rồi chỉnh cấu hình MySQL/Redis theo cách chạy đã chọn.

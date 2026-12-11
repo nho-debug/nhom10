@@ -7,6 +7,7 @@ import ProductDetailModal from './components/ProductDetailModal';
 import FavoritesModal from './components/FavoritesModal';
 import CompareModal from './components/CompareModal';
 import CartCheckoutModal from './components/CartCheckoutModal';
+import CartView from './components/CartView';
 import AuthModal from './components/AuthModal';
 import WarrantyLookupView from './components/WarrantyLookupView';
 import OrderTrackingView from './components/OrderTrackingView';
@@ -90,6 +91,8 @@ export default function App() {
     }
   });
   const [cartOpen, setCartOpen] = useState(false);
+  const [cartLoading, setCartLoading] = useState(false);
+  const [cartLoadError, setCartLoadError] = useState('');
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -97,6 +100,7 @@ export default function App() {
   const [detailProduct, setDetailProduct] = useState(null);
   const [compareList, setCompareList] = useState([]);
   const [noticeMsg, setNoticeMsg] = useState('');
+  const [noticeType, setNoticeType] = useState('info');
   const [favorites, setFavorites] = useState(() => {
     try {
       const saved = localStorage.getItem('nt_favorites');
@@ -115,6 +119,25 @@ export default function App() {
       return null;
     }
   });
+
+  const refreshServerCart = useCallback(async () => {
+    if (!user) {
+      setCartLoading(false);
+      setCartLoadError('');
+      return;
+    }
+    setCartLoading(true);
+    setCartLoadError('');
+    try {
+      const res = await cartApi.get();
+      const serverItems = res?.data?.data?.items;
+      if (Array.isArray(serverItems)) setCartItems(serverItems);
+    } catch (err) {
+      setCartLoadError(err.response?.data?.message || 'Không thể tải giỏ hàng. Vui lòng thử lại.');
+    } finally {
+      setCartLoading(false);
+    }
+  }, [user]);
 
   const fetchMetadata = useCallback(async () => {
     try {
@@ -284,17 +307,11 @@ export default function App() {
         setFavorites(res?.data?.data || []);
       })
       .catch(() => {});
-
-    cartApi
-      .get()
-      .then((res) => {
-        const serverItems = res?.data?.data?.items;
-        if (Array.isArray(serverItems)) {
-          setCartItems(serverItems);
-        }
-      })
-      .catch(() => {});
   }, [user]);
+
+  useEffect(() => {
+    refreshServerCart();
+  }, [refreshServerCart]);
 
   useEffect(() => {
     if (!user) {
@@ -302,8 +319,9 @@ export default function App() {
     }
   }, [cartItems, user]);
 
-  const showNotice = (msg) => {
+  const showNotice = (msg, type = 'info') => {
     setNoticeMsg(msg);
+    setNoticeType(type);
     setTimeout(() => {
       setNoticeMsg((prev) => (prev === msg ? '' : prev));
     }, 3200);
@@ -382,10 +400,10 @@ export default function App() {
     }
   };
 
-  const addVariantToCart = async (product, variant, requestedQty = 1) => {
+  const addVariantToCart = async (product, variant, requestedQty = 1, openCartAfterAdd = false) => {
     if (Number(product?.status) === 0) {
-      showNotice('Sản phẩm đã ngừng kinh doanh, không thể đặt mua.');
-      return;
+      showNotice('Sản phẩm đã ngừng kinh doanh, không thể đặt mua.', 'error');
+      return false;
     }
 
     let targetProduct = product;
@@ -399,27 +417,31 @@ export default function App() {
           targetProduct.variants?.find((v) => Number(v.status) !== 0 && Number(v.stock_quantity) > 0) ||
           targetProduct.variants?.[0];
       } catch (err) {
-        showNotice(err.response?.data?.message || 'Không thể kiểm tra cấu hình tồn kho sản phẩm.');
-        return;
+        showNotice(err.response?.data?.message || (err.request ? 'Không thể kết nối để kiểm tra tồn kho. Vui lòng thử lại.' : 'Không thể kiểm tra cấu hình tồn kho sản phẩm.'), 'error');
+        return false;
       }
     }
 
     if (!chosenVariant) {
-      showNotice('Sản phẩm hiện chưa có phiên bản cấu hình khả dụng.');
-      return;
+      showNotice('Sản phẩm hiện chưa có phiên bản cấu hình khả dụng.', 'error');
+      return false;
     }
     if (Number(chosenVariant.status) === 0) {
-      showNotice('Phiên bản cấu hình này đã ngừng kinh doanh.');
-      return;
+      showNotice('Phiên bản cấu hình này đã ngừng kinh doanh.', 'error');
+      return false;
     }
 
     const maxStock = Number(chosenVariant.stock_quantity || 0);
     if (maxStock <= 0) {
-      showNotice('Sản phẩm hoặc phiên bản đang hết hàng.');
-      return;
+      showNotice('Sản phẩm hoặc phiên bản đang hết hàng.', 'error');
+      return false;
     }
 
-    const qtyToAdd = Math.max(1, Math.min(Math.floor(Number(requestedQty) || 1), maxStock));
+    const qtyToAdd = Math.max(1, Math.floor(Number(requestedQty) || 1));
+    if (qtyToAdd > maxStock) {
+      showNotice(`Chỉ còn ${maxStock} sản phẩm trong kho, không thể thêm ${qtyToAdd}.`, 'error');
+      return false;
+    }
 
     if (user) {
       try {
@@ -427,11 +449,14 @@ export default function App() {
         if (Array.isArray(res?.data?.data?.items)) {
           setCartItems(res.data.data.items);
         }
-        setCartOpen(true);
+        setCartLoadError('');
+        showNotice(`Đã thêm ${qtyToAdd} × ${targetProduct.name} vào giỏ hàng.`, 'success');
+        if (openCartAfterAdd) setViewMode('cart');
+        return true;
       } catch (err) {
-        showNotice(err.response?.data?.message || 'Không thể thêm vào giỏ hàng.');
+        showNotice(err.response?.data?.message || (err.request ? 'Không thể kết nối để thêm vào giỏ hàng. Vui lòng thử lại.' : 'Không thể thêm vào giỏ hàng.'), 'error');
+        return false;
       }
-      return;
     }
 
     const variantId = chosenVariant.id;
@@ -439,15 +464,17 @@ export default function App() {
     const specText = `${chosenVariant.cpu} / ${chosenVariant.ram} / ${chosenVariant.ssd}${
       chosenVariant.color ? ` (${chosenVariant.color})` : ''
     }`;
+    const existingItem = cartItems.find((item) => item.variantId === variantId);
+    if (existingItem && existingItem.quantity + qtyToAdd > maxStock) {
+      const remaining = Math.max(0, maxStock - existingItem.quantity);
+      showNotice(`Chỉ có thể thêm tối đa ${remaining} sản phẩm nữa; tồn kho hiện tại là ${maxStock}.`, 'error');
+      return false;
+    }
 
     setCartItems((prev) => {
       const existing = prev.find((i) => i.variantId === variantId);
       if (existing) {
-        if (existing.quantity + qtyToAdd > maxStock) {
-          showNotice(`"${targetProduct.name}" chỉ còn tối đa ${maxStock} máy trong kho.`);
-        }
-        const nextQty = Math.min(maxStock, existing.quantity + qtyToAdd);
-        return prev.map((i) => (i.variantId === variantId ? { ...i, quantity: nextQty, maxStock } : i));
+        return prev.map((i) => (i.variantId === variantId ? { ...i, quantity: existing.quantity + qtyToAdd, maxStock } : i));
       }
       return [
         ...prev,
@@ -455,6 +482,7 @@ export default function App() {
           variantId,
           productId: targetProduct.id,
           productName: targetProduct.name,
+          thumbnailUrl: targetProduct.thumbnail_url || targetProduct.thumbnailUrl || null,
           specText,
           price,
           quantity: qtyToAdd,
@@ -462,7 +490,9 @@ export default function App() {
         },
       ];
     });
-    setCartOpen(true);
+    showNotice(`Đã thêm ${qtyToAdd} × ${targetProduct.name} vào giỏ hàng.`, 'success');
+    if (openCartAfterAdd) setViewMode('cart');
+    return true;
   };
 
   const handleUpdateQty = async (variantId, nextQty) => {
@@ -475,6 +505,7 @@ export default function App() {
         if (Array.isArray(res?.data?.data?.items)) {
           setCartItems(res.data.data.items);
         }
+        setCartLoadError('');
       } catch (err) {
         showNotice(err.response?.data?.message || 'Không thể cập nhật số lượng.');
       }
@@ -502,6 +533,7 @@ export default function App() {
         if (Array.isArray(res?.data?.data?.items)) {
           setCartItems(res.data.data.items);
         }
+        setCartLoadError('');
       } catch (err) {
         showNotice(err.response?.data?.message || 'Không thể xóa sản phẩm khỏi giỏ.');
       }
@@ -512,11 +544,17 @@ export default function App() {
 
   const handleClearCart = async () => {
     if (user) {
-      cartApi.clear().catch(() => {});
+      try {
+        await cartApi.clear();
+      } catch (err) {
+        showNotice(err.response?.data?.message || 'Không thể xoá toàn bộ giỏ hàng. Vui lòng thử lại.');
+        return false;
+      }
     } else {
       localStorage.removeItem('nt_cart');
     }
     setCartItems([]);
+    return true;
   };
 
   const handleLoginSuccess = ({ token, user: loggedUser, rememberMe = true }) => {
@@ -597,7 +635,10 @@ export default function App() {
         setKeyword={setKeywordInput}
         onSearch={handleSearch}
         cartCount={cartCount}
-        onOpenCart={() => setCartOpen(true)}
+        onOpenCart={() => {
+          setCartOpen(false);
+          setViewMode('cart');
+        }}
         favoritesCount={favorites.length}
         onOpenFavorites={() => setFavoritesOpen(true)}
         user={user}
@@ -614,6 +655,22 @@ export default function App() {
       />
 
       <main className="flex-1">
+        {viewMode === 'cart' && (
+          <CartView
+            cartItems={cartItems}
+            loading={cartLoading}
+            error={cartLoadError}
+            onRetry={refreshServerCart}
+            onUpdateQty={handleUpdateQty}
+            onRemoveItem={handleRemoveCartItem}
+            onClearCart={() => {
+              if (window.confirm('Bạn có chắc chắn muốn xoá toàn bộ giỏ hàng không?')) handleClearCart();
+            }}
+            onContinueShopping={() => setViewMode('storefront')}
+            onCheckout={() => setCartOpen(true)}
+            onViewPromotion={(item) => handleOpenDetail(item.productId)}
+          />
+        )}
         {viewMode === 'orders' && (
           <OrderTrackingView user={user} onOpenAuth={() => setAuthOpen(true)} />
         )}
@@ -845,8 +902,8 @@ export default function App() {
 
       {noticeMsg && (
         <div
-          role="status"
-          className="fixed top-20 right-4 z-50 bg-slate-900 text-white text-xs sm:text-sm font-medium px-4 py-2.5 rounded-xl shadow-lg border border-slate-700"
+          role={noticeType === 'error' ? 'alert' : 'status'}
+          className={`fixed top-20 right-4 z-50 max-w-[calc(100vw-2rem)] text-white text-xs sm:text-sm font-medium px-4 py-2.5 rounded-xl shadow-lg border ${noticeType === 'success' ? 'bg-emerald-700 border-emerald-800' : noticeType === 'error' ? 'bg-red-700 border-red-800' : 'bg-slate-900 border-slate-700'}`}
         >
           {noticeMsg}
         </div>
@@ -904,7 +961,10 @@ export default function App() {
         product={detailProduct}
         onClose={() => setDetailProduct(null)}
         onAddToCart={(prod, variant, qty) => addVariantToCart(prod, variant, qty)}
-        onBuyNow={(prod, variant, qty) => addVariantToCart(prod, variant, qty)}
+        onBuyNow={async (prod, variant, qty) => {
+          const added = await addVariantToCart(prod, variant, qty, true);
+          if (added) setDetailProduct(null);
+        }}
         isFavorite={detailProduct ? favoriteIds.has(detailProduct.id) : false}
         onToggleFavorite={handleToggleFavorite}
         isCompared={detailProduct ? compareIds.includes(detailProduct.id) : false}

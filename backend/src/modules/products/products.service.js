@@ -7,7 +7,7 @@ const FILTER_OPTIONS_CACHE_TTL = 600;
 const FEATURED_CACHE_TTL = 180;
 
 const FEATURED_CACHE_KEY = 'products:featured:home';
-const FILTER_OPTIONS_CACHE_KEY = 'filters:products:options';
+const FILTER_OPTIONS_CACHE_KEY = 'filters:products:options:v2';
 
 function toSlug(str) {
   return stripVietnamese(str)
@@ -303,7 +303,6 @@ async function getFilterOptions() {
       `SELECT c.id, c.name, c.slug, c.brand, COUNT(p.id) AS product_count
        FROM categories c
        LEFT JOIN products p ON p.category_id = c.id AND p.status = 1
-       WHERE c.status = 1
        GROUP BY c.id
        ORDER BY c.id ASC`
     ),
@@ -344,8 +343,7 @@ async function getFilterOptions() {
 
 /**
  * Fetch product detail with category name, variants, and image album.
- * Returns null only if product does not exist; discontinued status (0) is preserved
- * so the detail view can display business status and block purchasing.
+ * Returns null for products that do not exist or are not available to storefront customers.
  * @param {number} productId
  * @returns {Promise<object|null>}
  */
@@ -354,7 +352,7 @@ async function getProductDetail(productId) {
     `SELECT p.*, c.name AS category_name
      FROM products p
      LEFT JOIN categories c ON c.id = p.category_id
-     WHERE p.id = ?
+     WHERE p.id = ? AND p.status = 1
      LIMIT 1`,
     [productId]
   );
@@ -404,7 +402,7 @@ async function compareProducts(productIds) {
     `SELECT p.*, c.name AS category_name
      FROM products p
      LEFT JOIN categories c ON c.id = p.category_id
-     WHERE p.id IN (${placeholders})`,
+     WHERE p.id IN (${placeholders}) AND p.status = 1`,
     productIds
   );
 

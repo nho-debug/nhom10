@@ -1,10 +1,13 @@
 USE namthanh_laptop;
 
--- Mat khau mau cho ca 2 tai khoan la: Password@123 (bcrypt hash)
+-- Tai khoan mau duoc luu mat khau duoi dang bcrypt hash.
 INSERT IGNORE INTO users (id, full_name, email, phone, password_hash, role, address, is_active)
 VALUES
   (1, 'Admin NamThanh', 'admin@namthanh.vn', '0900000001', '$2a$10$3kTXrseR..vc8kbgAK99v.8YKGemTH7z4sbXvhBryikBwK3rjPWge', 'ADMIN', 'Ha Noi', 1),
   (2, 'Khach Hang Mau', 'customer@namthanh.vn', '0987654321', '$2b$10$8K1p/a0dL1LXMw0fS5L3SO3N7K9q3sP1v6Y8s2v6Y8s2v6Y8s2v6a', 'CUSTOMER', '299 Cau Giay, Ha Noi', 1);
+
+-- Tai khoan khach hang test: test.customer@namthanh.vn / Customer@123
+INSERT IGNORE INTO users (full_name, email, phone, password_hash, role, address, is_active) VALUES ('Khach Hang Test', 'test.customer@namthanh.vn', '0912345678', '$2a$10$KVoa.yhsGLWDTlSIiGib3eyO/H.OPNwKlmloYff4VStoUfeblSIUO', 'CUSTOMER', 'Ha Noi', 1);
 
 INSERT IGNORE INTO categories (id, name, slug, brand, description, status)
 VALUES

@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const pool = require('../../config/db');
 const { authMiddleware, adminMiddleware } = require('../../middlewares/authMiddleware');
 const { sendSuccess, sendError } = require('../../utils/response');
@@ -136,7 +137,83 @@ router.get('/admin', authMiddleware, adminMiddleware, async (req, res, next) => 
   } catch (err) { return next(err); }
 });
 
+router.post('/admin/orders/:identifier/serials/generate', authMiddleware, adminMiddleware, async (req, res, next) => {
+  const conn = await pool.getConnection();
+  try {
+    const raw = String(req.params.identifier || '').trim();
+    if (!raw) return sendError(res, { status: 400, message: 'Mã đơn hàng không hợp lệ.' });
+    const numericId = /^\d+$/.test(raw);
+    await conn.beginTransaction();
+    const [orders] = await conn.query(
+      numericId ? 'SELECT id, order_code, recipient_phone, order_status FROM orders WHERE id = ? FOR UPDATE'
+        : 'SELECT id, order_code, recipient_phone, order_status FROM orders WHERE UPPER(order_code) = ? FOR UPDATE',
+      [numericId ? Number(raw) : raw.toUpperCase()]
+    );
+    if (!orders.length) {
+      await conn.rollback();
+      return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng.' });
+    }
+    const order = orders[0];
+    if (order.order_status === 'CANCELLED') {
+      await conn.rollback();
+      return sendError(res, { status: 409, message: 'Không thể tạo Serial cho đơn hàng đã hủy.' });
+    }
+
+    const [[items], [existing]] = await Promise.all([
+      conn.query('SELECT product_id, variant_id, quantity FROM order_details WHERE order_id = ? ORDER BY id ASC', [order.id]),
+      conn.query('SELECT serial_number, product_id, variant_id FROM warranties WHERE order_id = ? FOR UPDATE', [order.id]),
+    ]);
+    if (!items.length) {
+      await conn.rollback();
+      return sendError(res, { status: 409, message: 'Đơn hàng chưa có sản phẩm để gắn Serial.' });
+    }
+
+    const counts = new Map();
+    for (const warranty of existing) {
+      const key = `${warranty.product_id}:${warranty.variant_id ?? ''}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const created = [];
+    for (const item of items) {
+      const key = `${item.product_id}:${item.variant_id ?? ''}`;
+      let missing = Math.max(0, Number(item.quantity) - (counts.get(key) || 0));
+      while (missing > 0) {
+        let inserted = false;
+        for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+          const serial = `NT-${crypto.randomBytes(10).toString('hex').toUpperCase()}`;
+          try {
+            const [result] = await conn.query(
+              `INSERT INTO warranties (serial_number, order_id, product_id, variant_id, customer_phone, start_date, end_date, status, note)
+               VALUES (?, ?, ?, ?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 2 YEAR), 'ACTIVE', ?)` ,
+              [serial, order.id, item.product_id, item.variant_id, order.recipient_phone || null, `Serial tự sinh cho đơn ${order.order_code}.`]
+            );
+            created.push({ id: result.insertId, serialNumber: serial, productId: item.product_id, variantId: item.variant_id });
+            inserted = true;
+          } catch (err) {
+            if (err.code !== 'ER_DUP_ENTRY') throw err;
+          }
+        }
+        if (!inserted) throw new Error('Không thể tạo Serial duy nhất sau nhiều lần thử.');
+        missing -= 1;
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+
+    await conn.commit();
+    return sendSuccess(res, {
+      message: created.length ? `Đã tự sinh ${created.length} mã Serial/IMEI cho đơn ${order.order_code}.` : 'Các máy trong đơn đã có đủ mã Serial/IMEI.',
+      data: { orderCode: order.order_code, created },
+    });
+  } catch (err) {
+    try { await conn.rollback(); } catch { /* Ignore rollback errors. */ }
+    return next(err);
+  } finally {
+    conn.release();
+  }
+});
+
 router.post('/admin', authMiddleware, adminMiddleware, async (req, res, next) => {
+  let conn;
   try {
     const body = req.body || {};
     const serial = String(body.serialNumber || '').trim().toUpperCase();
@@ -165,23 +242,32 @@ router.post('/admin', authMiddleware, adminMiddleware, async (req, res, next) =>
     let orderId = null;
     if (body.orderId) {
       const rawOrder = String(body.orderId).trim();
-      const [orders] = await pool.query(/^\d+$/.test(rawOrder) ? 'SELECT id FROM orders WHERE id = ? LIMIT 1' : 'SELECT id FROM orders WHERE UPPER(order_code) = ? LIMIT 1', [/^\d+$/.test(rawOrder) ? Number(rawOrder) : rawOrder.toUpperCase()]);
-      if (!orders.length) return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng.' });
+      const numericOrderId = /^\d+$/.test(rawOrder);
+      conn = await pool.getConnection();
+      await conn.beginTransaction();
+      const [orders] = await conn.query(numericOrderId ? 'SELECT id FROM orders WHERE id = ? FOR UPDATE' : 'SELECT id FROM orders WHERE UPPER(order_code) = ? FOR UPDATE', [numericOrderId ? Number(rawOrder) : rawOrder.toUpperCase()]);
+      if (!orders.length) { await conn.rollback(); return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng.' }); }
       orderId = orders[0].id;
-      const [orderedItems] = await pool.query('SELECT id FROM order_details WHERE order_id = ? AND product_id = ? AND (? IS NULL OR variant_id = ?) LIMIT 1', [orderId, productId, variantId, variantId]);
-      if (!orderedItems.length) return sendError(res, { status: 422, message: 'Sản phẩm/biến thể không khớp với đơn hàng đã chọn.' });
+      const [[orderedItems], [assignedSerials]] = await Promise.all([
+        conn.query('SELECT COALESCE(SUM(quantity), 0) AS quantity FROM order_details WHERE order_id = ? AND product_id = ? AND variant_id <=> ?', [orderId, productId, variantId]),
+        conn.query('SELECT COUNT(*) AS quantity FROM warranties WHERE order_id = ? AND product_id = ? AND variant_id <=> ?', [orderId, productId, variantId]),
+      ]);
+      if (Number(orderedItems.quantity) === 0) { await conn.rollback(); return sendError(res, { status: 422, message: 'Sản phẩm/biến thể không khớp với đơn hàng đã chọn.' }); }
+      if (Number(assignedSerials.quantity) >= Number(orderedItems.quantity)) { await conn.rollback(); return sendError(res, { status: 409, message: 'Đơn hàng đã được gắn đủ Serial/IMEI cho sản phẩm/biến thể này.' }); }
     }
 
-    const [result] = await pool.query(
+    const [result] = await (conn || pool).query(
       `INSERT INTO warranties (serial_number, order_id, product_id, variant_id, customer_phone, start_date, end_date, status, note)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [serial, orderId, productId, variantId, customerPhone, startDate, endDate, status, note]
     );
+    if (conn) await conn.commit();
     return sendSuccess(res, { status: 201, message: 'Đã tiếp nhận bảo hành.', data: { id: result.insertId, serialNumber: serial } });
   } catch (err) {
+    if (conn) { try { await conn.rollback(); } catch { /* Ignore rollback errors. */ } }
     if (err.code === 'ER_DUP_ENTRY') return sendError(res, { status: 409, message: 'Serial/IMEI đã được tiếp nhận bảo hành.' });
     return next(err);
-  }
+  } finally { if (conn) conn.release(); }
 });
 
 router.patch('/:id', authMiddleware, adminMiddleware, async (req, res, next) => {
@@ -191,9 +277,11 @@ router.patch('/:id', authMiddleware, adminMiddleware, async (req, res, next) => 
       return sendError(res, { status: 400, message: 'Mã bảo hành không hợp lệ' });
     }
 
-    const [rows] = await pool.query("SELECT DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date, status FROM warranties WHERE id = ? LIMIT 1", [warrantyId]);
+    const [rows] = await pool.query("SELECT serial_number, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date, status FROM warranties WHERE id = ? LIMIT 1", [warrantyId]);
     if (!rows.length) return sendError(res, { status: 404, message: 'Không tìm thấy bản ghi bảo hành.' });
     const body = req.body || {};
+    const serial = body.serialNumber === undefined ? rows[0].serial_number : String(body.serialNumber || '').trim().toUpperCase();
+    if (!SERIAL_REGEX.test(serial)) return sendError(res, { status: 422, message: 'Serial/IMEI phải gồm 4–50 ký tự chữ, số, dấu gạch ngang hoặc gạch dưới.' });
     const startDate = body.startDate === undefined ? String(rows[0].start_date).slice(0, 10) : normalizeDate(body.startDate);
     const endDate = body.endDate === undefined ? String(rows[0].end_date).slice(0, 10) : normalizeDate(body.endDate);
     const status = body.status === undefined ? rows[0].status : String(body.status).toUpperCase();
@@ -202,11 +290,12 @@ router.patch('/:id', authMiddleware, adminMiddleware, async (req, res, next) => 
     const note = body.note === undefined ? null : body.note === '' ? '' : String(body.note).trim();
     if (note && note.length > 2000) return sendError(res, { status: 422, message: 'Ghi chú tối đa 2000 ký tự.' });
     await pool.query(
-      `UPDATE warranties SET start_date = ?, end_date = ?, status = ?, note = IF(? IS NULL, note, ?) WHERE id = ?`,
-      [startDate, endDate, status, note, note, warrantyId]
+      `UPDATE warranties SET serial_number = ?, start_date = ?, end_date = ?, status = ?, note = IF(? IS NULL, note, ?) WHERE id = ?`,
+      [serial, startDate, endDate, status, note, note, warrantyId]
     );
-    return sendSuccess(res, { message: 'Cập nhật thông tin bảo hành thành công.' });
+    return sendSuccess(res, { message: 'Cập nhật thông tin bảo hành thành công.', data: { serialNumber: serial } });
   } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') return sendError(res, { status: 409, message: 'Serial/IMEI này đã được gắn cho máy khác.' });
     return next(err);
   }
 });

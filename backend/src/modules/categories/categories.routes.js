@@ -27,17 +27,16 @@ async function invalidateCategoryCaches() {
 
 router.get('/', async (req, res, next) => {
   try {
-    const cacheKey = 'categories:active';
+    const cacheKey = 'categories:all:v2';
     const cached = await getCache(cacheKey);
     if (cached) {
       return sendSuccess(res, { data: cached });
     }
 
     const [rows] = await pool.query(
-      `SELECT c.id, c.name, c.slug, c.brand, c.description, c.status, COUNT(p.id) AS product_count
+      `SELECT c.id, c.name, c.slug, c.brand, c.description, COUNT(p.id) AS product_count
        FROM categories c
        LEFT JOIN products p ON p.category_id = c.id AND p.status = 1
-       WHERE c.status = 1
        GROUP BY c.id
        ORDER BY c.id ASC`
     );
@@ -52,7 +51,7 @@ router.get('/', async (req, res, next) => {
 router.get('/admin', authMiddleware, adminMiddleware, async (req, res, next) => {
   try {
     const [rows] = await pool.query(
-      `SELECT c.id, c.name, c.slug, c.brand, c.description, c.status, COUNT(p.id) AS product_count
+      `SELECT c.id, c.name, c.slug, c.brand, c.description, COUNT(p.id) AS product_count
        FROM categories c LEFT JOIN products p ON p.category_id = c.id
        GROUP BY c.id ORDER BY c.id DESC`
     );
@@ -62,7 +61,7 @@ router.get('/admin', authMiddleware, adminMiddleware, async (req, res, next) => 
 
 router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
   try {
-    const { name, brand = null, description = null, status = 1 } = req.body;
+    const { name, brand = null, description = null } = req.body;
     if (!name || !String(name).trim()) {
       return sendError(res, { status: 422, message: 'Tên danh mục không được để trống' });
     }
@@ -72,10 +71,9 @@ router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
       return sendError(res, { status: 422, message: 'Tên danh mục và hãng tối đa 100 ký tự.' });
     }
     const slug = `${toSlug(cleanName)}-${Date.now().toString().slice(-4)}`;
-    const normalizedStatus = Number(status) === 0 ? 0 : 1;
     const [result] = await pool.query(
-      'INSERT INTO categories (name, slug, brand, description, status) VALUES (?, ?, ?, ?, ?)',
-      [cleanName, slug, brand ? String(brand).trim() : null, description, normalizedStatus]
+      'INSERT INTO categories (name, slug, brand, description) VALUES (?, ?, ?, ?)',
+      [cleanName, slug, brand ? String(brand).trim() : null, description]
     );
 
     await invalidateCategoryCaches();
@@ -83,7 +81,7 @@ router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
     return sendSuccess(res, {
       status: 201,
       message: 'Thêm danh mục thành công',
-      data: { id: result.insertId, name: cleanName, slug, status: normalizedStatus },
+      data: { id: result.insertId, name: cleanName, slug },
     });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {
@@ -109,7 +107,6 @@ router.put('/:id', authMiddleware, adminMiddleware, async (req, res, next) => {
     const nextName = req.body.name ? String(req.body.name).trim() : current.name;
     const nextBrand = req.body.brand !== undefined ? (req.body.brand ? String(req.body.brand).trim() : null) : current.brand;
     const nextDescription = req.body.description !== undefined ? req.body.description : current.description;
-    const nextStatus = req.body.status !== undefined ? (Number(req.body.status) === 0 ? 0 : 1) : current.status;
 
     if (!nextName) {
       return sendError(res, { status: 422, message: 'Tên danh mục không được để trống' });
@@ -119,48 +116,20 @@ router.put('/:id', authMiddleware, adminMiddleware, async (req, res, next) => {
     }
 
     await pool.query(
-      'UPDATE categories SET name = ?, brand = ?, description = ?, status = ? WHERE id = ?',
-      [nextName, nextBrand, nextDescription, nextStatus, categoryId]
+      'UPDATE categories SET name = ?, brand = ?, description = ? WHERE id = ?',
+      [nextName, nextBrand, nextDescription, categoryId]
     );
 
     await invalidateCategoryCaches();
 
     return sendSuccess(res, {
       message: 'Cập nhật danh mục thành công',
-      data: { id: categoryId, name: nextName, brand: nextBrand, status: nextStatus },
+      data: { id: categoryId, name: nextName, brand: nextBrand },
     });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {
       return sendError(res, { status: 409, message: 'Tên danh mục đã tồn tại' });
     }
-    return next(err);
-  }
-});
-
-router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res, next) => {
-  try {
-    const categoryId = Number(req.params.id);
-    if (!Number.isInteger(categoryId) || categoryId <= 0) {
-      return sendError(res, { status: 400, message: 'Mã danh mục không hợp lệ' });
-    }
-
-    const nextStatus = Number(req.body.status);
-    if (nextStatus !== 0 && nextStatus !== 1) {
-      return sendError(res, { status: 422, message: 'Trạng thái danh mục phải là 0 hoặc 1' });
-    }
-
-    const [result] = await pool.query('UPDATE categories SET status = ? WHERE id = ?', [nextStatus, categoryId]);
-    if (result.affectedRows === 0) {
-      return sendError(res, { status: 404, message: 'Không tìm thấy danh mục' });
-    }
-
-    await invalidateCategoryCaches();
-
-    return sendSuccess(res, {
-      message: 'Cập nhật trạng thái danh mục thành công',
-      data: { id: categoryId, status: nextStatus },
-    });
-  } catch (err) {
     return next(err);
   }
 });

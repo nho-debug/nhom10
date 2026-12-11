@@ -7,6 +7,16 @@ const ordersService = require('./orders.service');
 
 const router = express.Router();
 
+function attachOrderSerials(items, warranties) {
+  return items.map((item) => ({
+    ...item,
+    serialNumbers: warranties
+      .filter((warranty) => Number(warranty.product_id) === Number(item.product_id)
+        && (warranty.variant_id == null ? item.variant_id == null : Number(warranty.variant_id) === Number(item.variant_id)))
+      .map((warranty) => warranty.serial_number),
+  }));
+}
+
 const ALLOWED_TRANSITIONS = {
   PENDING: ['CONFIRMED', 'CANCELLED'],
   CONFIRMED: ['PACKING', 'CANCELLED'],
@@ -15,6 +25,86 @@ const ALLOWED_TRANSITIONS = {
   COMPLETED: [],
   CANCELLED: [],
 };
+
+async function applyCustomerOrderAction(req, res, action) {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    return sendError(res, { status: 400, message: 'Mã đơn hàng không hợp lệ.' });
+  }
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [orders] = await conn.query(
+      'SELECT * FROM orders WHERE id = ? AND user_id = ? FOR UPDATE',
+      [orderId, req.user.id]
+    );
+    if (!orders.length) {
+      await conn.rollback();
+      return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng của bạn.' });
+    }
+
+    const order = orders[0];
+    if (action === 'CANCEL') {
+      if (!['PENDING', 'CONFIRMED', 'PACKING'].includes(order.order_status)) {
+        await conn.rollback();
+        return sendError(res, { status: 409, message: 'Đơn hàng không còn ở trạng thái được phép hủy.' });
+      }
+      if (order.payment_status === 'PAID') {
+        await conn.rollback();
+        return sendError(res, { status: 409, message: 'Đơn hàng đã thanh toán. Vui lòng liên hệ cửa hàng để được hỗ trợ hủy và hoàn tiền.' });
+      }
+
+      const [details] = await conn.query(
+        'SELECT variant_id, quantity FROM order_details WHERE order_id = ? FOR UPDATE',
+        [orderId]
+      );
+      for (const item of details) {
+        const [result] = await conn.query(
+          'UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?',
+          [item.quantity, item.variant_id]
+        );
+        if (result.affectedRows !== 1) {
+          throw new Error(`Không thể hoàn tồn kho cho biến thể ${item.variant_id}.`);
+        }
+      }
+
+      await conn.query(
+        'UPDATE orders SET order_status = ?, cancel_reason = ? WHERE id = ? AND user_id = ?',
+        ['CANCELLED', 'Khách hàng yêu cầu hủy đơn hàng', orderId, req.user.id]
+      );
+      await conn.commit();
+      await delCacheByPrefix('products:');
+      return sendSuccess(res, {
+        message: 'Đã hủy đơn hàng và hoàn lại tồn kho.',
+        data: { id: orderId, orderCode: order.order_code, orderStatus: 'CANCELLED', paymentStatus: order.payment_status },
+      });
+    }
+
+    if (order.order_status !== 'SHIPPING') {
+      await conn.rollback();
+      return sendError(res, { status: 409, message: 'Chỉ có thể xác nhận đã nhận hàng khi đơn đang giao.' });
+    }
+
+    const paymentStatus = order.payment_method === 'COD' ? 'PAID' : order.payment_status;
+    await conn.query(
+      'UPDATE orders SET order_status = ?, payment_status = ? WHERE id = ? AND user_id = ? AND order_status = ?',
+      ['COMPLETED', paymentStatus, orderId, req.user.id, 'SHIPPING']
+    );
+    await conn.commit();
+    return sendSuccess(res, {
+      message: paymentStatus === 'PAID' && order.payment_method === 'COD'
+        ? 'Đã xác nhận nhận hàng và thanh toán COD.'
+        : 'Đã xác nhận nhận hàng thành công.',
+      data: { id: orderId, orderCode: order.order_code, orderStatus: 'COMPLETED', paymentStatus },
+    });
+  } catch (err) {
+    try { await conn.rollback(); } catch { /* Ignore rollback errors */ }
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
 
 router.post('/', optionalAuthMiddleware, async (req, res, next) => {
   try {
@@ -107,14 +197,14 @@ router.get('/:identifier', authMiddleware, async (req, res, next) => {
       [order.id]
     );
 
-    const [txRows] = await pool.query(
-      `SELECT transaction_ref, transfer_content, amount, status, verified_at, created_at
-       FROM payment_transactions
-       WHERE order_id = ?
-       ORDER BY id DESC
-       LIMIT 1`,
-      [order.id]
-    );
+    const [[txRows], [warrantyRows]] = await Promise.all([
+      pool.query(
+        `SELECT transaction_ref, transfer_content, amount, status, verified_at, created_at
+         FROM payment_transactions WHERE order_id = ? ORDER BY id DESC LIMIT 1`,
+        [order.id]
+      ),
+      pool.query('SELECT serial_number, product_id, variant_id FROM warranties WHERE order_id = ? ORDER BY id ASC', [order.id]),
+    ]);
 
     return sendSuccess(res, {
       message: 'Lấy chi tiết đơn hàng thành công',
@@ -135,7 +225,7 @@ router.get('/:identifier', authMiddleware, async (req, res, next) => {
         orderStatus: order.order_status,
         cancelReason: order.cancel_reason,
         createdAt: order.created_at,
-        items,
+        items: attachOrderSerials(items, warrantyRows),
         latestPaymentTx: txRows[0] || null,
       },
     });
@@ -152,9 +242,10 @@ router.get('/admin/:identifier', authMiddleware, adminMiddleware, async (req, re
     const [orders] = await pool.query(isNumericId ? 'SELECT * FROM orders WHERE id = ? LIMIT 1' : 'SELECT * FROM orders WHERE UPPER(order_code) = ? LIMIT 1', [isNumericId ? Number(raw) : raw.toUpperCase()]);
     if (!orders.length) return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng.' });
     const order = orders[0];
-    const [[items], [transactions]] = await Promise.all([
+    const [[items], [transactions], [warrantyRows]] = await Promise.all([
       pool.query(`SELECT id, product_id, variant_id, product_name_snapshot, variant_spec_snapshot, quantity, unit_price, line_total FROM order_details WHERE order_id = ? ORDER BY id ASC`, [order.id]),
       pool.query(`SELECT transaction_ref, transfer_content, amount, status, verified_at, created_at FROM payment_transactions WHERE order_id = ? ORDER BY id DESC LIMIT 1`, [order.id]),
+      pool.query('SELECT serial_number, product_id, variant_id FROM warranties WHERE order_id = ? ORDER BY id ASC', [order.id]),
     ]);
     return sendSuccess(res, { data: {
       id: order.id, orderCode: order.order_code, userId: order.user_id, recipientName: order.recipient_name,
@@ -162,7 +253,7 @@ router.get('/admin/:identifier', authMiddleware, adminMiddleware, async (req, re
       note: order.note, subtotalAmount: Number(order.subtotal_amount), discountAmount: Number(order.discount_amount),
       totalAmount: Number(order.total_amount), paymentMethod: order.payment_method, paymentStatus: order.payment_status,
       orderStatus: order.order_status, cancelReason: order.cancel_reason, createdAt: order.created_at,
-      items, latestPaymentTx: transactions[0] || null,
+      items: attachOrderSerials(items, warrantyRows), latestPaymentTx: transactions[0] || null,
     } });
   } catch (err) { return next(err); }
 });
@@ -175,6 +266,22 @@ router.get('/', authMiddleware, adminMiddleware, async (req, res, next) => {
        FROM orders ORDER BY id DESC`
     );
     return sendSuccess(res, { data: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:id/cancel', authMiddleware, async (req, res, next) => {
+  try {
+    return await applyCustomerOrderAction(req, res, 'CANCEL');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/:id/received', authMiddleware, async (req, res, next) => {
+  try {
+    return await applyCustomerOrderAction(req, res, 'RECEIVED');
   } catch (err) {
     return next(err);
   }

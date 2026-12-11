@@ -110,7 +110,7 @@ router.get('/status/:orderCode', async (req, res, next) => {
 router.post('/confirm', authMiddleware, adminMiddleware, async (req, res, next) => {
   const conn = await pool.getConnection();
   try {
-    const { orderCode, transactionRef, amount } = req.body;
+    const { orderCode, transactionRef, amount, paymentMethod } = req.body;
     const cleanOrderCode = String(orderCode || '').trim().toUpperCase();
     const cleanTxRef = String(transactionRef || '').trim();
 
@@ -139,6 +139,11 @@ router.post('/confirm', authMiddleware, adminMiddleware, async (req, res, next) 
     }
 
     const order = orders[0];
+    const provider = String(paymentMethod || order.payment_method).trim().toUpperCase();
+    if (!['COD', 'VIETQR'].includes(provider) || provider !== order.payment_method) {
+      await conn.rollback();
+      return sendError(res, { status: 422, message: 'Phương thức xác nhận không khớp với đơn hàng.' });
+    }
     if (order.order_status === 'CANCELLED') {
       await conn.rollback();
       return sendError(res, { status: 409, message: 'Không thể xác nhận thanh toán cho đơn hàng đã hủy' });
@@ -156,10 +161,13 @@ router.post('/confirm', authMiddleware, adminMiddleware, async (req, res, next) 
     }
 
     await conn.query('UPDATE orders SET payment_status = "PAID" WHERE id = ?', [order.id]);
+    const transferContent = provider === 'VIETQR'
+      ? `THANH TOAN ${order.order_code}`
+      : `THU TIEN COD ${order.order_code}`;
     await conn.query(
       `INSERT INTO payment_transactions (order_id, provider, transaction_ref, transfer_content, amount, status, verified_at)
-       VALUES (?, 'VIETQR', ?, ?, ?, 'SUCCESS', NOW())`,
-      [order.id, cleanTxRef, `THANH TOAN ${order.order_code}`, order.total_amount]
+       VALUES (?, ?, ?, ?, ?, 'SUCCESS', NOW())`,
+      [order.id, provider, cleanTxRef, transferContent, order.total_amount]
     );
 
     await conn.commit();
@@ -168,6 +176,7 @@ router.post('/confirm', authMiddleware, adminMiddleware, async (req, res, next) 
       data: {
         orderCode: order.order_code,
         transactionRef: cleanTxRef,
+        paymentMethod: provider,
         paymentStatus: 'PAID',
       },
     });
