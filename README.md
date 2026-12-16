@@ -120,7 +120,7 @@ Sau khi đã nạp `database/seed.sql`, dùng tài khoản phát triển sau đ�
 
 Sau khi đã nạp `database/seed.sql`, dùng tài khoản sau để kiểm thử luồng khách hàng:
 
-- Email: `test.customer@namthanh.vn`
+- Email: `customer@namthanh.vn`
 - Mật khẩu: `Customer@123`
 
 Tài khoản này có vai trò `CUSTOMER` và chỉ dùng cho môi trường local/dev.
@@ -137,4 +137,4 @@ Tài khoản này có vai trò `CUSTOMER` và chỉ dùng cho môi trường loc
 - `backend/`: REST API Express, nghiệp vụ, MySQL và Redis.
 - `database/schema.sql`: Khởi tạo database và bảng.
 - `database/seed.sql`: Dữ liệu mẫu.
-- `AI-HARNESS/`: Quy chuẩn dự án và checklist.
+

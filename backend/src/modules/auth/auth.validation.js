@@ -122,8 +122,64 @@ function validateLoginInput(body = {}) {
   };
 }
 
+function validateProfileInput(body = {}) {
+  const errors = [];
+  const fullName = String(body.fullName ?? '').trim();
+  const email = String(body.email ?? '').trim().toLowerCase();
+  const phone = normalizePhone(body.phone);
+  const address = String(body.address ?? '').trim();
+  const gender = body.gender === '' || body.gender === null || body.gender === undefined ? 0 : Number(body.gender);
+
+  if (fullName.length < 2 || fullName.length > 120) {
+    errors.push({ field: 'fullName', message: 'Họ tên phải có từ 2 đến 120 ký tự.' });
+  }
+  if (!EMAIL_REGEX.test(email) || email.length > 150) {
+    errors.push({ field: 'email', message: 'Email không đúng định dạng hoặc vượt quá 150 ký tự.' });
+  }
+  if (phone && !PHONE_REGEX.test(phone)) {
+    errors.push({ field: 'phone', message: 'Số điện thoại cần bắt đầu bằng 0 hoặc +84 và gồm 10–11 chữ số.' });
+  }
+  if (address.length > 255) {
+    errors.push({ field: 'address', message: 'Địa chỉ tối đa 255 ký tự.' });
+  }
+  if (!Number.isInteger(gender) || !ALLOWED_GENDERS.has(gender)) {
+    errors.push({ field: 'gender', message: 'Vui lòng chọn giới tính hợp lệ.' });
+  }
+
+  return {
+    isValid: errors.length === 0,
+    errors,
+    sanitized: { fullName, email, phone: phone || null, address: address || null, gender },
+  };
+}
+
+function validateChangePasswordInput(body = {}) {
+  const errors = [];
+  const currentPassword = String(body.currentPassword ?? '');
+  const newPassword = String(body.newPassword ?? '');
+  const confirmPassword = String(body.confirmPassword ?? '');
+
+  if (!currentPassword) errors.push({ field: 'currentPassword', message: 'Vui lòng nhập mật khẩu hiện tại.' });
+  if (newPassword.length < 8 || newPassword.length > MAX_PASSWORD_LENGTH) {
+    errors.push({ field: 'newPassword', message: 'Mật khẩu mới phải có từ 8 đến 100 ký tự.' });
+  } else if (!/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+    errors.push({ field: 'newPassword', message: 'Mật khẩu mới cần có chữ hoa, chữ thường và chữ số.' });
+  }
+  if (newPassword !== confirmPassword) {
+    errors.push({ field: 'confirmPassword', message: 'Mật khẩu xác nhận không khớp.' });
+  }
+
+  return {
+    isValid: errors.length === 0,
+    errors,
+    sanitized: { currentPassword, newPassword },
+  };
+}
+
 module.exports = {
   validateRegisterInput,
   validateLoginInput,
+  validateProfileInput,
+  validateChangePasswordInput,
   normalizePhone,
 };

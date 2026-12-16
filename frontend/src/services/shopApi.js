@@ -5,6 +5,8 @@ export const authApi = {
   register: (payload) => api.post('/auth/register', payload),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
+  updateProfile: (payload) => api.patch('/auth/me', payload),
+  changePassword: (payload) => api.patch('/auth/password', payload),
 };
 
 export const catalogApi = {
@@ -80,5 +82,5 @@ export const warrantyApi = {
 
 export const statsApi = {
   getSummary: (params) => api.get('/statistics/summary', { params }),
-  exportCsv: (params) => api.get('/statistics/export-csv', { params, responseType: 'blob' }),
+  exportExcel: (params) => api.get('/statistics/export-xlsx', { params, responseType: 'blob' }),
 };

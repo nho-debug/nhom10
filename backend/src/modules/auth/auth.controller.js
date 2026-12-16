@@ -1,5 +1,10 @@
 const { sendSuccess, sendError } = require('../../utils/response');
-const { validateRegisterInput, validateLoginInput } = require('./auth.validation');
+const {
+  validateRegisterInput,
+  validateLoginInput,
+  validateProfileInput,
+  validateChangePasswordInput,
+} = require('./auth.validation');
 const authService = require('./auth.service');
 
 async function register(req, res, next) {
@@ -59,6 +64,32 @@ async function me(req, res, next) {
   }
 }
 
+async function updateProfile(req, res, next) {
+  try {
+    const { isValid, errors, sanitized } = validateProfileInput(req.body);
+    if (!isValid) {
+      return sendError(res, { status: 422, message: errors[0]?.message || 'Thông tin cá nhân chưa hợp lệ.', errors });
+    }
+    const profile = await authService.updateProfile(req.user.id, sanitized);
+    return sendSuccess(res, { status: 200, message: 'Đã cập nhật thông tin cá nhân.', data: profile });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function changePassword(req, res, next) {
+  try {
+    const { isValid, errors, sanitized } = validateChangePasswordInput(req.body);
+    if (!isValid) {
+      return sendError(res, { status: 422, message: errors[0]?.message || 'Thông tin đổi mật khẩu chưa hợp lệ.', errors });
+    }
+    await authService.changePassword(req.user.id, sanitized);
+    return sendSuccess(res, { status: 200, message: 'Đổi mật khẩu thành công.', data: null });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function logout(req, res, next) {
   try {
     const authHeader = req.headers.authorization || '';
@@ -78,5 +109,7 @@ module.exports = {
   register,
   login,
   me,
+  updateProfile,
+  changePassword,
   logout,
 };

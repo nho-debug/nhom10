@@ -9,6 +9,7 @@ import CompareModal from './components/CompareModal';
 import CartCheckoutModal from './components/CartCheckoutModal';
 import CartView from './components/CartView';
 import AuthModal from './components/AuthModal';
+import AccountModal from './components/AccountModal';
 import WarrantyLookupView from './components/WarrantyLookupView';
 import OrderTrackingView from './components/OrderTrackingView';
 import AdminDashboardView from './components/AdminDashboardView';
@@ -96,6 +97,7 @@ export default function App() {
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [viewMode, setViewMode] = useState('storefront');
   const [detailProduct, setDetailProduct] = useState(null);
   const [compareList, setCompareList] = useState([]);
@@ -575,6 +577,12 @@ export default function App() {
     }
   };
 
+  const handleProfileUpdated = (updatedUser) => {
+    setUser(updatedUser);
+    const storage = localStorage.getItem('nt_token') ? localStorage : sessionStorage;
+    storage.setItem('nt_user', JSON.stringify(updatedUser));
+  };
+
   const handleLogout = () => {
     authApi.logout().catch(() => {});
     localStorage.removeItem('nt_token');
@@ -634,6 +642,7 @@ export default function App() {
         keyword={keywordInput}
         setKeyword={setKeywordInput}
         onSearch={handleSearch}
+        onSelectProduct={handleOpenDetail}
         cartCount={cartCount}
         onOpenCart={() => {
           setCartOpen(false);
@@ -643,6 +652,7 @@ export default function App() {
         onOpenFavorites={() => setFavoritesOpen(true)}
         user={user}
         onOpenAuth={() => setAuthOpen(true)}
+        onManageAccount={() => setAccountOpen(true)}
         onLogout={handleLogout}
         viewMode={viewMode}
         setViewMode={setViewMode}
@@ -1010,6 +1020,13 @@ export default function App() {
         isOpen={authOpen}
         onClose={() => setAuthOpen(false)}
         onLoginSuccess={handleLoginSuccess}
+      />
+
+      <AccountModal
+        isOpen={accountOpen}
+        user={user}
+        onClose={() => setAccountOpen(false)}
+        onProfileUpdated={handleProfileUpdated}
       />
     </div>
   );

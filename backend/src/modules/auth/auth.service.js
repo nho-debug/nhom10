@@ -302,6 +302,42 @@ async function getProfile(userId) {
   return formatPublicUser(user);
 }
 
+async function updateProfile(userId, profile) {
+  const current = await authRepository.findPublicById(userId);
+  if (!current || !current.is_active) throw createHttpError(403, 'Tài khoản không khả dụng.');
+  if (await authRepository.emailExistsForAnotherUser(profile.email, userId)) {
+    throw createHttpError(409, 'Email này đã được sử dụng bởi tài khoản khác.', [
+      { field: 'email', message: 'Vui lòng sử dụng email khác.' },
+    ]);
+  }
+  try {
+    const updated = await authRepository.updateProfile(userId, profile);
+    if (!updated) throw createHttpError(404, 'Không tìm thấy tài khoản để cập nhật.');
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') throw createHttpError(409, 'Email này đã được sử dụng bởi tài khoản khác.');
+    throw error;
+  }
+  return getProfile(userId);
+}
+
+async function changePassword(userId, { currentPassword, newPassword }) {
+  const user = await authRepository.findPasswordHashById(userId);
+  if (!user || !user.is_active) throw createHttpError(403, 'Tài khoản không khả dụng.');
+  if (!(await bcrypt.compare(currentPassword, user.password_hash))) {
+    throw createHttpError(400, 'Mật khẩu hiện tại không chính xác.', [
+      { field: 'currentPassword', message: 'Kiểm tra lại mật khẩu hiện tại.' },
+    ]);
+  }
+  if (await bcrypt.compare(newPassword, user.password_hash)) {
+    throw createHttpError(422, 'Mật khẩu mới phải khác mật khẩu hiện tại.', [
+      { field: 'newPassword', message: 'Hãy chọn mật khẩu mới khác mật khẩu hiện tại.' },
+    ]);
+  }
+  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS);
+  const updated = await authRepository.updatePasswordHash(userId, passwordHash);
+  if (!updated) throw createHttpError(404, 'Không tìm thấy tài khoản để cập nhật mật khẩu.');
+}
+
 /**
  * Revoke current JWT token in Redis until expiration (best-effort when Redis is available).
  * @param {string|null} token
@@ -323,6 +359,8 @@ module.exports = {
   register,
   login,
   getProfile,
+  updateProfile,
+  changePassword,
   logout,
   MAX_LOGIN_ATTEMPTS,
   LOCK_DURATION_MINUTES,

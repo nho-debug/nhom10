@@ -34,6 +34,39 @@ async function findPublicById(userId) {
   return rows[0] || null;
 }
 
+async function updateProfile(userId, { fullName, email, phone, address, gender }) {
+  const [result] = await pool.query(
+    `UPDATE users SET full_name = ?, email = ?, phone = ?, address = ?, gender = ?
+     WHERE id = ? AND is_active = 1`,
+    [fullName, email, phone, address, gender, userId]
+  );
+  return result.affectedRows;
+}
+
+async function findPasswordHashById(userId) {
+  const [rows] = await pool.query(
+    'SELECT password_hash, is_active FROM users WHERE id = ? LIMIT 1',
+    [userId]
+  );
+  return rows[0] || null;
+}
+
+async function updatePasswordHash(userId, passwordHash) {
+  const [result] = await pool.query(
+    'UPDATE users SET password_hash = ? WHERE id = ? AND is_active = 1',
+    [passwordHash, userId]
+  );
+  return result.affectedRows;
+}
+
+async function emailExistsForAnotherUser(email, userId) {
+  const [rows] = await pool.query(
+    'SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1',
+    [email, userId]
+  );
+  return rows.length > 0;
+}
+
 /**
  * Check whether an email is already registered.
  * @param {string} email
@@ -95,6 +128,10 @@ async function resetLoginAttempts(userId) {
 module.exports = {
   findByEmail,
   findPublicById,
+  updateProfile,
+  findPasswordHashById,
+  updatePasswordHash,
+  emailExistsForAnotherUser,
   existsByEmail,
   createCustomer,
   recordFailedAttempt,
