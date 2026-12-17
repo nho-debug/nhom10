@@ -10,6 +10,7 @@ module.exports = {
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME || 'namthanh_laptop',
+    allowPublicKeyRetrieval: process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL !== 'false',
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,

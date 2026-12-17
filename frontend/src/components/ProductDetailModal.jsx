@@ -46,9 +46,13 @@ export default function ProductDetailModal({
 
   const selectedVariant = variants.find((v) => v.id === selectedVariantId) || variants[0] || null;
   const activePrice = Number(selectedVariant?.price ?? product.effective_price ?? product.base_price ?? 0);
-  const originalPrice = Number(product.original_price || 0);
+  const originalPrice = Number(selectedVariant?.original_price ?? product.original_price ?? 0);
   const discountPercent =
-    originalPrice > activePrice ? Math.round(((originalPrice - activePrice) / originalPrice) * 100) : 0;
+    selectedVariant?.discount_percent !== undefined
+      ? Number(selectedVariant.discount_percent || 0)
+      : originalPrice > activePrice
+      ? Math.round(((originalPrice - activePrice) / originalPrice) * 100)
+      : 0;
 
   const isProductDiscontinued = Number(product.status) === 0;
   const isVariantDiscontinued = selectedVariant ? Number(selectedVariant.status) === 0 : false;

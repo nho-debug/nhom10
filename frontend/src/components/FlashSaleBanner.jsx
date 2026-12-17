@@ -27,7 +27,12 @@ const USAGE_CARDS = [
   },
 ];
 
-function getSecondsUntilMidnight() {
+function getRemainingSeconds(endAt) {
+  if (endAt) {
+    const target = new Date(endAt).getTime();
+    if (!Number.isFinite(target)) return 0;
+    return Math.max(0, Math.floor((target - Date.now()) / 1000));
+  }
   const now = new Date();
   const midnight = new Date(now);
   midnight.setHours(23, 59, 59, 999);
@@ -42,50 +47,136 @@ function formatHMS(totalSeconds) {
 }
 
 export default function FlashSaleBanner({
+  banners = [],
+  flashSale = { active: false, title: 'FLASH SALE HÔM NAY', endAt: null },
   selectedUsage,
   onSelectUsage,
   onExploreFlashSale,
 }) {
-  const [countdown, setCountdown] = useState(getSecondsUntilMidnight);
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const [countdown, setCountdown] = useState(() => getRemainingSeconds(flashSale?.endAt));
+
+  const activeBanners = Array.isArray(banners) ? banners.filter((b) => b?.image_url) : [];
 
   useEffect(() => {
+    setSlideIndex(0);
+  }, [activeBanners.length]);
+
+  useEffect(() => {
+    if (activeBanners.length <= 1 || isPaused) return undefined;
     const timer = setInterval(() => {
-      setCountdown(getSecondsUntilMidnight());
+      setSlideIndex((prev) => (prev + 1) % activeBanners.length);
+    }, 4500);
+    return () => clearInterval(timer);
+  }, [activeBanners.length, isPaused]);
+
+  useEffect(() => {
+    setCountdown(getRemainingSeconds(flashSale?.endAt));
+    if (!flashSale?.active) return undefined;
+    const timer = setInterval(() => {
+      setCountdown(getRemainingSeconds(flashSale?.endAt));
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [flashSale?.active, flashSale?.endAt]);
 
+  const isFlashSaleVisible =
+    Boolean(flashSale?.active) && (!flashSale?.endAt || countdown > 0);
   const { hrs, mins, secs } = formatHMS(countdown);
+  const currentSlide = activeBanners[slideIndex] || null;
 
   return (
     <div className="space-y-5">
-      <section className="rounded-2xl bg-[#0B132B] text-white p-6 sm:p-8 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-6 border border-slate-800 shadow-lg">
-        <div className="space-y-3 max-w-2xl">
-          <div className="flex flex-wrap items-center gap-2">
+      {activeBanners.length > 0 && (
+        <section
+          className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 shadow-lg group"
+          onMouseEnter={() => setIsPaused(true)}
+          onMouseLeave={() => setIsPaused(false)}
+        >
+          <div className="relative h-[200px] sm:h-[280px] lg:h-[340px] w-full">
+            {currentSlide?.link_url ? (
+              <a href={currentSlide.link_url} className="block w-full h-full">
+                <img
+                  src={currentSlide.image_url}
+                  alt={currentSlide.title || 'Banner quảng cáo'}
+                  className="w-full h-full object-cover transition-all duration-500"
+                />
+              </a>
+            ) : (
+              <img
+                src={currentSlide?.image_url}
+                alt={currentSlide?.title || 'Banner quảng cáo'}
+                className="w-full h-full object-cover transition-all duration-500"
+              />
+            )}
+
+            {(currentSlide?.title || currentSlide?.subtitle) && (
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/40 to-transparent p-5 sm:p-7 text-white pointer-events-none">
+                {currentSlide.title && (
+                  <h2 className="text-lg sm:text-2xl lg:text-3xl font-bold leading-tight">
+                    {currentSlide.title}
+                  </h2>
+                )}
+                {currentSlide.subtitle && (
+                  <p className="text-xs sm:text-sm text-slate-200 mt-1 max-w-2xl">
+                    {currentSlide.subtitle}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {activeBanners.length > 1 && (
+            <>
+              <button
+                type="button"
+                aria-label="Banner trước"
+                onClick={() =>
+                  setSlideIndex((prev) => (prev - 1 + activeBanners.length) % activeBanners.length)
+                }
+                className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 text-white flex items-center justify-center text-lg transition opacity-80 group-hover:opacity-100"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                aria-label="Banner tiếp theo"
+                onClick={() => setSlideIndex((prev) => (prev + 1) % activeBanners.length)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 text-white flex items-center justify-center text-lg transition opacity-80 group-hover:opacity-100"
+              >
+                ›
+              </button>
+
+              <div className="absolute bottom-3 right-4 flex items-center gap-1.5">
+                {activeBanners.map((slide, idx) => (
+                  <button
+                    key={slide.id || idx}
+                    type="button"
+                    aria-label={`Chuyển đến banner ${idx + 1}`}
+                    onClick={() => setSlideIndex(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      idx === slideIndex ? 'w-6 bg-white' : 'w-2 bg-white/50 hover:bg-white/80'
+                    }`}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {isFlashSaleVisible && (
+        <section className="rounded-xl bg-gradient-to-r from-[#0B132B] via-[#132145] to-[#0B132B] text-white px-4 py-3 sm:px-6 sm:py-3.5 border border-slate-800 shadow flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600 text-white text-xs font-bold uppercase tracking-wide">
-              FLASH SALE HÔM NAY
+              ⚡ {flashSale.title || 'FLASH SALE HÔM NAY'}
             </span>
-            <span className="inline-block px-3 py-1 rounded-full bg-blue-600/30 border border-blue-400/40 text-sky-300 text-xs font-semibold">
-              Chính hãng • Bảo hành 24T • VietQR tự động
+            <span className="text-xs sm:text-sm text-slate-200">
+              Ưu đãi giới hạn theo từng mẫu laptop — giảm giá trực tiếp trên giá bán
             </span>
           </div>
 
-          <h1 className="text-2xl sm:text-4xl font-bold leading-tight">
-            Sắm Laptop Đỉnh Cấp — <span className="text-sky-400">Giảm Sốc Đến 15%</span>
-          </h1>
-          <p className="text-sm text-slate-300">
-            Nhập mã <span className="font-mono font-bold text-cyan-300">LAPTOPHAUI</span> (giảm 500.000đ) hoặc{' '}
-            <span className="font-mono font-bold text-cyan-300">NAMTHANH2026</span> (giảm 1.000.000đ). Kiểm tra cấu hình chi tiết &amp; đặt hàng ngay.
-          </p>
-
-          <div className="pt-1 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={onExploreFlashSale}
-              className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition"
-            >
-              Săn ưu đãi Flash Sale
-            </button>
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1.5 text-xs text-slate-300 tabular-nums">
               <span>Kết thúc sau:</span>
               <span className="px-2 py-1 rounded bg-slate-800 border border-slate-700 font-mono font-bold text-white">
@@ -100,17 +191,16 @@ export default function FlashSaleBanner({
                 {secs}
               </span>
             </div>
+            <button
+              type="button"
+              onClick={onExploreFlashSale}
+              className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold transition"
+            >
+              Xem ưu đãi Săn sale →
+            </button>
           </div>
-        </div>
-
-        <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-4 text-xs space-y-2 min-w-[240px]">
-          <div className="font-semibold text-emerald-400 text-sm">Cam kết NamThanh Store</div>
-          <div className="text-slate-200">• 100% laptop chính hãng, ẩn mẫu ngừng bán</div>
-          <div className="text-slate-200">• Tồn kho &amp; giá cấu hình cập nhật thực tế</div>
-          <div className="text-slate-200">• Thanh toán COD hoặc VietQR động</div>
-          <div className="text-slate-200">• Tra cứu bảo hành Serial/IMEI 24/7</div>
-        </div>
-      </section>
+        </section>
+      )}
 
       <section>
         <div className="flex items-center justify-between mb-3">
@@ -149,7 +239,7 @@ export default function FlashSaleBanner({
                     {item.badge}
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 mt-1">{item.subtitle}</p>
+                <p className="text-xs text-slate-500 mt-1.5">{item.subtitle}</p>
               </button>
             );
           })}

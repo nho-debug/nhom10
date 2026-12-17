@@ -13,7 +13,7 @@ import AccountModal from './components/AccountModal';
 import WarrantyLookupView from './components/WarrantyLookupView';
 import OrderTrackingView from './components/OrderTrackingView';
 import AdminDashboardView from './components/AdminDashboardView';
-import { authApi, cartApi, catalogApi, favoritesApi } from './services/shopApi';
+import { authApi, cartApi, catalogApi, favoritesApi, promotionsApi } from './services/shopApi';
 import { formatVND } from './utils/format';
 
 const DEFAULT_FILTERS = {
@@ -80,6 +80,10 @@ export default function App() {
   const [categories, setCategories] = useState([]);
   const [filterOptions, setFilterOptions] = useState(null);
   const [showcase, setShowcase] = useState({ featured: [], bestsellers: [], flashSale: [] });
+  const [promotions, setPromotions] = useState({
+    flashSale: { active: false, title: 'FLASH SALE HÔM NAY', endAt: null },
+    banners: [],
+  });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [priceError, setPriceError] = useState('');
@@ -143,14 +147,18 @@ export default function App() {
 
   const fetchMetadata = useCallback(async () => {
     try {
-      const [catRes, optRes, featRes] = await Promise.all([
+      const [catRes, optRes, featRes, promoRes] = await Promise.all([
         catalogApi.getCategories(),
         catalogApi.getProductFilters(),
         catalogApi.getFeaturedProducts(),
+        promotionsApi.getPublic(),
       ]);
       setCategories(catRes?.data?.data || []);
       setFilterOptions(optRes?.data?.data || null);
       setShowcase(featRes?.data?.data || { featured: [], bestsellers: [], flashSale: [] });
+      if (promoRes?.data?.data) {
+        setPromotions(promoRes.data.data);
+      }
     } catch {
       // Keep UI usable even if auxiliary metadata partially fails
     }
@@ -210,6 +218,15 @@ export default function App() {
       setLoading(false);
     }
   }, []);
+
+  const prevViewModeRef = useRef(viewMode);
+  useEffect(() => {
+    if (prevViewModeRef.current === 'admin' && viewMode === 'storefront') {
+      fetchMetadata();
+      fetchProducts(filters);
+    }
+    prevViewModeRef.current = viewMode;
+  }, [viewMode, fetchMetadata, fetchProducts, filters]);
 
   useEffect(() => {
     fetchMetadata();
@@ -690,6 +707,8 @@ export default function App() {
         {viewMode === 'storefront' && (
           <div className="max-w-7xl mx-auto px-4 py-6 space-y-8">
             <FlashSaleBanner
+              banners={promotions.banners}
+              flashSale={promotions.flashSale}
               selectedUsage={filters.usageType}
               onSelectUsage={(usage) => updateFilter('usageType', usage)}
               onExploreFlashSale={handleExploreFlashSale}

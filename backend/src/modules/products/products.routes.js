@@ -160,6 +160,7 @@ router.post('/:id/variants', authMiddleware, adminMiddleware, async (req, res, n
       [productId, sku, String(variant.cpu).trim(), String(variant.ram).trim(), String(variant.ssd).trim(), variant.gpu || null,
         variant.screen || null, String(variant.color).trim(), Number(variant.importPrice || 0), Number(variant.price), Number(variant.stockQuantity || 0)]
     );
+    await productsService.syncProductBasePrice(pool, productId);
     await productsService.invalidateCatalogCaches();
     return sendSuccess(res, { status: 201, message: 'Thêm biến thể thành công.', data: { id: result.insertId, productId } });
   } catch (err) {
@@ -186,6 +187,7 @@ router.put('/:id/variants/:variantId', authMiddleware, adminMiddleware, async (r
       [String(value.sku).trim(), String(value.cpu).trim(), String(value.ram).trim(), String(value.ssd).trim(), value.gpu || null,
         value.screen || null, String(value.color).trim(), Number(value.importPrice), Number(value.price), Number(value.stockQuantity), variantId, productId]
     );
+    await productsService.syncProductBasePrice(pool, productId);
     await productsService.invalidateCatalogCaches();
     return sendSuccess(res, { message: 'Cập nhật biến thể thành công.', data: { id: variantId, productId } });
   } catch (err) {
@@ -201,6 +203,7 @@ router.patch('/:id/variants/:variantId/status', authMiddleware, adminMiddleware,
     if (![0, 1].includes(status)) return sendError(res, { status: 422, message: 'Trạng thái biến thể chỉ nhận 0 hoặc 1.' });
     const [result] = await pool.query('UPDATE product_variants SET status=? WHERE id=? AND product_id=?', [status, variantId, productId]);
     if (!result.affectedRows) return sendError(res, { status: 404, message: 'Không tìm thấy biến thể.' });
+    await productsService.syncProductBasePrice(pool, productId);
     await productsService.invalidateCatalogCaches();
     return sendSuccess(res, { message: 'Cập nhật trạng thái biến thể thành công.', data: { id: variantId, status } });
   } catch (err) { return next(err); }
@@ -224,8 +227,9 @@ router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
     } = req.body;
 
     const normalizedVariant = { cpu: variant.cpu || 'Intel Core i5', ram: variant.ram || '16GB', ssd: variant.ssd || '512GB NVMe', color: variant.color || 'Black', importPrice: variant.importPrice ?? 0, price: variant.price ?? basePrice, stockQuantity: variant.stockQuantity ?? 10, gpu: variant.gpu, screen: variant.screen, sku: variant.sku };
+    const effectiveBasePrice = Number(normalizedVariant.price);
     const variantErrors = validateVariant(normalizedVariant);
-    if (!Number.isInteger(Number(categoryId)) || Number(categoryId) <= 0 || !String(name || '').trim() || String(name).trim().length > 150 || !String(brand || '').trim() || String(brand).trim().length > 100 || !Number.isFinite(Number(basePrice)) || Number(basePrice) <= 0 || variantErrors.length) {
+    if (!Number.isInteger(Number(categoryId)) || Number(categoryId) <= 0 || !String(name || '').trim() || String(name).trim().length > 150 || !String(brand || '').trim() || String(brand).trim().length > 100 || !Number.isFinite(effectiveBasePrice) || effectiveBasePrice <= 0 || variantErrors.length) {
       return sendError(res, {
         status: 422,
         message: 'Thông tin sản phẩm hoặc biến thể không hợp lệ. Giá bán phải lớn hơn 0, giá nhập không âm và tồn kho là số nguyên không âm.',
@@ -249,7 +253,7 @@ router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
         slug,
         String(brand).trim(),
         usageType,
-        Number(basePrice),
+        effectiveBasePrice,
         originalPrice ? Number(originalPrice) : null,
         Number(warrantyMonths) || 24,
         thumbnailUrl,
@@ -280,6 +284,7 @@ router.post('/', authMiddleware, adminMiddleware, async (req, res, next) => {
       ]
     );
 
+    await productsService.syncProductBasePrice(conn, productId);
     await conn.commit();
     await productsService.invalidateCatalogCaches();
 
@@ -313,7 +318,10 @@ router.put('/:id', authMiddleware, adminMiddleware, async (req, res, next) => {
     const nextBrand = req.body.brand ? String(req.body.brand).trim() : current.brand;
     const nextCategoryId = req.body.categoryId ? Number(req.body.categoryId) : current.category_id;
     const nextUsageType = req.body.usageType !== undefined ? req.body.usageType : current.usage_type;
-    const nextBasePrice = req.body.basePrice !== undefined ? Number(req.body.basePrice) : Number(current.base_price);
+    const nextBasePrice =
+      req.body.basePrice !== undefined && req.body.basePrice !== null && req.body.basePrice !== ''
+        ? Number(req.body.basePrice)
+        : Number(current.base_price);
     const nextOriginalPrice =
       req.body.originalPrice !== undefined
         ? req.body.originalPrice
@@ -338,6 +346,7 @@ router.put('/:id', authMiddleware, adminMiddleware, async (req, res, next) => {
       [nextCategoryId, nextName, nextBrand, nextUsageType, nextBasePrice, nextOriginalPrice, nextFeatured, nextStatus, nextThumbnail, nextDescription, productId]
     );
 
+    await productsService.syncProductBasePrice(pool, productId);
     await productsService.invalidateCatalogCaches();
 
     return sendSuccess(res, {

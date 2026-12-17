@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { catalogApi, orderApi, statsApi, warrantyApi } from '../services/shopApi';
+import { catalogApi, orderApi, promotionsApi, statsApi, warrantyApi } from '../services/shopApi';
 import { formatVND } from '../utils/format';
 
-const EMPTY_PRODUCT = { categoryId: '', name: '', brand: '', usageType: 'Van phong', basePrice: '', originalPrice: '', thumbnailUrl: '', description: '', variant: { cpu: '', ram: '', ssd: '', gpu: '', screen: '', color: '', importPrice: '', price: '', stockQuantity: '0' } };
+const EMPTY_PRODUCT = { categoryId: '', name: '', brand: '', usageType: 'Van phong', thumbnailUrl: '', description: '', variant: { cpu: '', ram: '', ssd: '', gpu: '', screen: '', color: '', importPrice: '', price: '', stockQuantity: '0' } };
 const EMPTY_CATEGORY = { name: '', brand: '', description: '' };
 const EMPTY_VARIANT = { sku: '', cpu: '', ram: '', ssd: '', gpu: '', screen: '', color: '', importPrice: '', price: '', stockQuantity: '0' };
+const EMPTY_BANNER = { title: '', subtitle: '', imageUrl: '', linkUrl: '', sortOrder: '0', isActive: true };
 const localDateTime = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 const dateOnly = (date) => localDateTime(date).slice(0, 10);
 const dateTimeInput = (value) => String(value || '').replace(' ', 'T').slice(0, 16);
@@ -13,12 +14,41 @@ const createEmptyWarranty = () => { const start = new Date(); const end = new Da
 const MAX_IMAGE_SIZE = 15 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const ORDER_TRANSITIONS = { PENDING: ['CONFIRMED', 'CANCELLED'], CONFIRMED: ['PACKING', 'CANCELLED'], PACKING: ['SHIPPING', 'CANCELLED'], SHIPPING: ['COMPLETED'], COMPLETED: [], CANCELLED: [] };
+const ORDER_STATUS_META = {
+  PENDING: { label: 'Chờ xác nhận', className: 'bg-amber-100 text-amber-800 border-amber-200' },
+  CONFIRMED: { label: 'Đã xác nhận', className: 'bg-blue-100 text-blue-800 border-blue-200' },
+  PACKING: { label: 'Đang đóng gói', className: 'bg-indigo-100 text-indigo-800 border-indigo-200' },
+  SHIPPING: { label: 'Đang giao hàng', className: 'bg-cyan-100 text-cyan-800 border-cyan-200' },
+  DELIVERING: { label: 'Đang giao hàng', className: 'bg-cyan-100 text-cyan-800 border-cyan-200' },
+  COMPLETED: { label: 'Hoàn thành', className: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+  DELIVERED: { label: 'Đã giao hàng', className: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+  CANCELLED: { label: 'Đã hủy', className: 'bg-red-100 text-red-700 border-red-200' },
+};
+const PAYMENT_STATUS_META = {
+  UNPAID: { label: 'Chưa thanh toán', className: 'bg-amber-100 text-amber-800 border-amber-200' },
+  PAID: { label: 'Đã thanh toán', className: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+};
+const PAYMENT_METHOD_LABELS = { COD: 'COD', VIETQR: 'VietQR' };
+const renderOrderStatusBadge = (status) => {
+  const meta = ORDER_STATUS_META[status] || { label: status || '—', className: 'bg-slate-100 text-slate-700 border-slate-200' };
+  return <span className={`inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.className}`}>{meta.label}</span>;
+};
+const renderPaymentBadge = (method, status) => {
+  const methodLabel = PAYMENT_METHOD_LABELS[method] || method || '—';
+  const meta = PAYMENT_STATUS_META[status] || { label: status || '—', className: 'bg-slate-100 text-slate-700 border-slate-200' };
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <span className="font-medium text-slate-700">{methodLabel}</span>
+      <span className={`inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-semibold ${meta.className}`}>{meta.label}</span>
+    </span>
+  );
+};
 const ADMIN_NAV_ITEMS = [
   { id: 'stats', label: 'Thống kê', description: 'Doanh thu, đơn hàng và tồn kho' },
   { id: 'categories', label: 'Danh mục / hãng', description: 'Quản lý danh mục và thương hiệu' },
   { id: 'products', label: 'Sản phẩm', description: 'Laptop, trạng thái và biến thể' },
   { id: 'orders', label: 'Đơn hàng', description: 'Trạng thái và thanh toán đơn' },
-  { id: 'coupons', label: 'Khuyến mãi', description: 'Mã giảm giá và lượt dùng' },
+  { id: 'coupons', label: 'Khuyến mãi', description: 'Voucher, Săn sale và Banner' },
   { id: 'warranties', label: 'Bảo hành', description: 'Serial/IMEI và thời hạn' },
 ];
 
@@ -49,7 +79,6 @@ export default function AdminDashboardView({ user }) {
   const [serialDrafts, setSerialDrafts] = useState({});
   const [serialEditDrafts, setSerialEditDrafts] = useState({});
   const [serialSavingItemId, setSerialSavingItemId] = useState(null);
-  const [serialGenerateBusy, setSerialGenerateBusy] = useState(false);
   const [serialUpdateBusyId, setSerialUpdateBusyId] = useState(null);
   const [orderDetailLoadingId, setOrderDetailLoadingId] = useState(null);
   const [orderSerialsLoading, setOrderSerialsLoading] = useState(false);
@@ -61,6 +90,12 @@ export default function AdminDashboardView({ user }) {
   const [editingVariant, setEditingVariant] = useState(null);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [imageFile, setImageFile] = useState(null);
+  const [flashSaleForm, setFlashSaleForm] = useState({ enabled: false, title: 'FLASH SALE HÔM NAY', endAt: '' });
+  const [productDiscounts, setProductDiscounts] = useState([]);
+  const [banners, setBanners] = useState([]);
+  const [bannerForm, setBannerForm] = useState(EMPTY_BANNER);
+  const [editingBanner, setEditingBanner] = useState(null);
+  const [bannerImageFile, setBannerImageFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [orderActionId, setOrderActionId] = useState(null);
   const [productStatusChangingId, setProductStatusChangingId] = useState(null);
@@ -72,14 +107,24 @@ export default function AdminDashboardView({ user }) {
     setAdminDataError('');
     setAdminLoading(true);
     try {
-      const [oRes, pRes, cRes, couponRes, warrantyRes] = await Promise.all([
-        orderApi.getOrders(), catalogApi.getAdminProducts(), catalogApi.getAdminCategories(), orderApi.getAdminCoupons(), warrantyApi.listAdmin(warrantyQuery),
+      const [oRes, pRes, cRes, couponRes, warrantyRes, promoRes] = await Promise.all([
+        orderApi.getOrders(), catalogApi.getAdminProducts(), catalogApi.getAdminCategories(), orderApi.getAdminCoupons(), warrantyApi.listAdmin(warrantyQuery), promotionsApi.getAdmin(),
       ]);
       setOrders(oRes.data.data || []);
       setProducts(pRes.data.data || []);
       setCategories(cRes.data.data || []);
       setCoupons(couponRes.data.data || []);
       setWarranties(warrantyRes.data.data || []);
+      const promoData = promoRes.data.data || {};
+      if (promoData.flashSale) {
+        setFlashSaleForm({
+          enabled: Boolean(promoData.flashSale.enabled),
+          title: promoData.flashSale.title || 'FLASH SALE HÔM NAY',
+          endAt: promoData.flashSale.endAt ? dateTimeInput(promoData.flashSale.endAt) : '',
+        });
+      }
+      setProductDiscounts(promoData.productDiscounts || []);
+      setBanners(promoData.banners || []);
     } catch (err) {
       const message = err.response?.data?.message || (err.request
         ? 'Không thể kết nối để tải dữ liệu quản trị. Vui lòng kiểm tra mạng.'
@@ -143,8 +188,52 @@ export default function AdminDashboardView({ user }) {
     if (orderActionId) return;
     setOrderActionId(orderId); setErrorMsg(''); setNotice('');
     try {
+      if (status === 'SHIPPING') {
+        let itemsToCheck = [];
+        let totalRequired = 0;
+        let totalAssigned = 0;
+
+        if (orderDetail && Number(orderDetail.id) === Number(orderId)) {
+          itemsToCheck = orderDetail.items || [];
+          for (const item of itemsToCheck) {
+            const qty = Math.max(0, Number(item.quantity || 0));
+            const assignedCount = orderWarranties.filter(
+              (w) =>
+                Number(w.product_id) === Number(item.product_id) &&
+                (w.variant_id == null ? item.variant_id == null : Number(w.variant_id) === Number(item.variant_id))
+            ).length;
+            totalRequired += qty;
+            totalAssigned += Math.min(qty, assignedCount);
+          }
+        } else {
+          const detailRes = await orderApi.getAdminOrderDetail(orderId);
+          const detailData = detailRes?.data?.data;
+          itemsToCheck = detailData?.items || [];
+          for (const item of itemsToCheck) {
+            const qty = Math.max(0, Number(item.quantity || 0));
+            const assignedCount = Array.isArray(item.serials) ? item.serials.length : 0;
+            totalRequired += qty;
+            totalAssigned += Math.min(qty, assignedCount);
+          }
+        }
+
+        if (totalRequired === 0 || totalAssigned < totalRequired) {
+          const missing = Math.max(0, totalRequired - totalAssigned);
+          setErrorMsg(
+            `Đơn hàng còn thiếu ${missing} mã Serial/IMEI (${totalAssigned}/${totalRequired} máy đã gắn Serial). Vui lòng nhập đủ mã Serial trước khi chuyển sang Giao hàng.`
+          );
+          if (!orderDetail || Number(orderDetail.id) !== Number(orderId)) {
+            openOrderDetail(orderId);
+          }
+          return;
+        }
+      }
+
       const response = await orderApi.updateOrderStatus(orderId, { status, cancelReason });
       setNotice(response?.data?.message || 'Đã cập nhật trạng thái đơn hàng.');
+      if (orderDetail && Number(orderDetail.id) === Number(orderId)) {
+        setOrderDetail((prev) => (prev ? { ...prev, orderStatus: status } : prev));
+      }
       await Promise.all([loadAdminData(), loadReport()]);
     } catch (err) { setErrorMsg(messageFrom(err)); }
     finally { setOrderActionId(null); }
@@ -306,26 +395,6 @@ export default function AdminDashboardView({ user }) {
     finally { setSerialSavingItemId(null); }
   };
 
-  const handleGenerateOrderSerials = async () => {
-    if (!orderDetail || serialGenerateBusy) return;
-    setSerialGenerateBusy(true); setErrorMsg(''); setNotice('');
-    try {
-      const response = await warrantyApi.generateOrderSerials(orderDetail.orderCode);
-      const [orderWarrantyResponse, detailResponse, allWarrantyResponse] = await Promise.all([
-        warrantyApi.listAdmin(orderDetail.orderCode),
-        orderApi.getAdminOrderDetail(orderDetail.id),
-        warrantyApi.listAdmin(warrantyQuery),
-      ]);
-      const orderRows = orderWarrantyResponse.data.data || [];
-      setOrderWarranties(orderRows);
-      setSerialEditDrafts(Object.fromEntries(orderRows.map((warranty) => [warranty.id, warranty.serial_number])));
-      setWarranties(allWarrantyResponse.data.data || []);
-      setOrderDetail(detailResponse.data.data);
-      setNotice(response?.data?.message || 'Đã tự sinh Serial/IMEI cho các máy còn thiếu.');
-    } catch (err) { setErrorMsg(messageFrom(err)); }
-    finally { setSerialGenerateBusy(false); }
-  };
-
   const handleUpdateOrderSerial = async (warranty) => {
     if (serialUpdateBusyId !== null) return;
     const serialNumber = String(serialEditDrafts[warranty.id] ?? warranty.serial_number).trim().toUpperCase();
@@ -382,10 +451,21 @@ export default function AdminDashboardView({ user }) {
         const uploaded = await catalogApi.uploadProductImage(imageFile);
         thumbnailUrl = uploaded.data.data.url;
       }
-      const payload = { ...productForm, thumbnailUrl, categoryId: Number(productForm.categoryId), basePrice: Number(productForm.basePrice), originalPrice: productForm.originalPrice ? Number(productForm.originalPrice) : null,
-        variant: Object.fromEntries(Object.entries(productForm.variant).map(([key, value]) => [key, ['price', 'importPrice', 'stockQuantity'].includes(key) ? Number(value) : value])) };
-      if (!payload.categoryId || !payload.name.trim() || !payload.brand.trim() || payload.basePrice <= 0 || payload.variant.price <= 0 || payload.variant.importPrice < 0 || !Number.isInteger(payload.variant.stockQuantity) || payload.variant.stockQuantity < 0) {
-        setErrorMsg('Kiểm tra tên, danh mục, giá bán phải lớn hơn 0, giá nhập không âm và tồn kho là số nguyên không âm.'); return;
+      const variantPayload = Object.fromEntries(Object.entries(productForm.variant).map(([key, value]) => [key, ['price', 'importPrice', 'stockQuantity'].includes(key) ? Number(value) : value]));
+      const payload = {
+        categoryId: Number(productForm.categoryId),
+        name: productForm.name,
+        brand: productForm.brand,
+        usageType: productForm.usageType,
+        thumbnailUrl,
+        description: productForm.description,
+        ...(editingProduct ? {} : { variant: variantPayload }),
+      };
+      if (!payload.categoryId || !payload.name.trim() || !payload.brand.trim()) {
+        setErrorMsg('Vui lòng kiểm tra danh mục, tên laptop và hãng.'); return;
+      }
+      if (!editingProduct && (variantPayload.price <= 0 || variantPayload.importPrice < 0 || !Number.isInteger(variantPayload.stockQuantity) || variantPayload.stockQuantity < 0)) {
+        setErrorMsg('Kiểm tra giá bán biến thể phải lớn hơn 0, giá nhập không âm và tồn kho là số nguyên không âm.'); return;
       }
       if (editingProduct) await catalogApi.updateProduct(editingProduct, payload);
       else await catalogApi.createProduct(payload);
@@ -396,7 +476,7 @@ export default function AdminDashboardView({ user }) {
 
   const startEditProduct = (product) => {
     setEditingProduct(product.id); setSelectedProduct(product.id); setImageFile(null);
-    setProductForm({ ...EMPTY_PRODUCT, categoryId: String(product.category_id), name: product.name, brand: product.brand, usageType: product.usage_type || '', basePrice: String(product.base_price), originalPrice: product.original_price || '', thumbnailUrl: product.thumbnail_url || '', description: product.description || '' });
+    setProductForm({ ...EMPTY_PRODUCT, categoryId: String(product.category_id), name: product.name, brand: product.brand, usageType: product.usage_type || '', thumbnailUrl: product.thumbnail_url || '', description: product.description || '' });
   };
 
   const handleCategorySubmit = async (event) => {
@@ -485,10 +565,10 @@ export default function AdminDashboardView({ user }) {
         <>
       {activeAdminPage === 'orders' && orderDetail && <section className="bg-white rounded-xl border p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">Chi tiết đơn {orderDetail.orderCode}</h2><button className="text-blue-700" onClick={() => setOrderDetail(null)}>Đóng</button></div>
-        <div className="grid sm:grid-cols-2 gap-2 text-sm"><p>Người nhận: {orderDetail.recipientName} · {orderDetail.recipientPhone}</p><p>Địa chỉ: {orderDetail.shippingAddress}</p><p>Trạng thái: {orderDetail.orderStatus}</p><p>Thanh toán: {orderDetail.paymentMethod} / {orderDetail.paymentStatus}</p><p>Tạm tính: {formatVND(orderDetail.subtotalAmount)}</p><p>Giảm giá: {formatVND(orderDetail.discountAmount)}</p><p className="font-semibold">Tổng tiền: {formatVND(orderDetail.totalAmount)}</p><p>Ghi chú: {orderDetail.note || '—'}</p></div>
+        <div className="grid sm:grid-cols-2 gap-2 text-sm"><p>Người nhận: {orderDetail.recipientName} · {orderDetail.recipientPhone}</p><p>Địa chỉ: {orderDetail.shippingAddress}</p><p className="flex items-center gap-2"><span>Trạng thái:</span>{renderOrderStatusBadge(orderDetail.orderStatus)}</p><p className="flex items-center gap-2"><span>Thanh toán:</span>{renderPaymentBadge(orderDetail.paymentMethod, orderDetail.paymentStatus)}</p><p>Tạm tính: {formatVND(orderDetail.subtotalAmount)}</p><p>Giảm giá: {formatVND(orderDetail.discountAmount)}</p><p className="font-semibold">Tổng tiền: {formatVND(orderDetail.totalAmount)}</p><p>Ghi chú: {orderDetail.note || '—'}</p></div>
         <div className="admin-table-scroll"><table className="w-full text-sm"><thead><tr className="bg-slate-100 text-left"><th className="p-2">Sản phẩm</th><th className="p-2">Cấu hình</th><th className="p-2">SL</th><th className="p-2">Đơn giá</th><th className="p-2">Thành tiền</th></tr></thead><tbody>{orderDetail.items?.map((item) => <tr key={item.id} className="border-t"><td className="p-2">{item.product_name_snapshot}</td><td className="p-2">{item.variant_spec_snapshot}</td><td className="p-2">{item.quantity}</td><td className="p-2">{formatVND(item.unit_price)}</td><td className="p-2">{formatVND(item.line_total)}</td></tr>)}</tbody></table></div>
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Serial/IMEI theo từng dòng sản phẩm</h3><button type="button" disabled={serialGenerateBusy || orderSerialsLoading} onClick={handleGenerateOrderSerials} className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{serialGenerateBusy ? 'Đang tự sinh…' : 'Tự sinh mã Serial còn thiếu'}</button></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Serial/IMEI theo từng dòng sản phẩm</h3></div>
           {orderSerialsLoading && <p role="status" className="text-sm text-slate-500">Đang tải Serial/IMEI của đơn hàng…</p>}
           {orderDetail.items?.map((item) => {
             const assigned = orderWarranties.filter((warranty) => Number(warranty.product_id) === Number(item.product_id)
@@ -524,9 +604,9 @@ export default function AdminDashboardView({ user }) {
       {activeAdminPage === 'products' && <>
       <section className="bg-white rounded-xl border p-4 space-y-4"><h2 className="font-bold">{editingProduct ? 'Sửa laptop' : 'Thêm laptop'}</h2><form onSubmit={handleProductSubmit} className="space-y-4"><div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <label className="block text-xs font-medium">Danh mục<select className={`${inputClass} mt-1`} required value={productForm.categoryId} onChange={(e) => setProductField('categoryId', e.target.value)}><option value="">Chọn danh mục</option>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-        {field('Tên laptop', productForm.name, (v) => setProductField('name', v), 'text', true, { maxLength: 150 })}{field('Hãng', productForm.brand, (v) => setProductField('brand', v), 'text', true, { maxLength: 100 })}{field('Loại sử dụng', productForm.usageType, (v) => setProductField('usageType', v))}{field('Giá niêm yết (₫)', productForm.basePrice, (v) => setProductField('basePrice', v), 'number', true, { min: 1 })}{field('Giá gốc (₫)', productForm.originalPrice, (v) => setProductField('originalPrice', v), 'number', false, { min: 0 })}{field('URL ảnh hiện tại', productForm.thumbnailUrl, (v) => setProductField('thumbnailUrl', v), 'url')}
+        {field('Tên laptop', productForm.name, (v) => setProductField('name', v), 'text', true, { maxLength: 150 })}{field('Hãng', productForm.brand, (v) => setProductField('brand', v), 'text', true, { maxLength: 100 })}{field('Loại sử dụng', productForm.usageType, (v) => setProductField('usageType', v))}{field('URL ảnh hiện tại', productForm.thumbnailUrl, (v) => setProductField('thumbnailUrl', v), 'url')}
         <label className="block text-xs font-medium">Tải ảnh (JPG/PNG/WEBP, tối đa 15 MB)<input className={`${inputClass} mt-1`} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => onImageChange(e.target.files?.[0])} /></label>
-        <label className="block text-xs font-medium sm:col-span-2">Mô tả<textarea className={`${inputClass} mt-1`} rows="2" value={productForm.description} onChange={(e) => setProductField('description', e.target.value)} /></label>
+        <label className="block text-xs font-medium sm:col-span-2 lg:col-span-2">Mô tả<textarea className={`${inputClass} mt-1`} rows="2" value={productForm.description} onChange={(e) => setProductField('description', e.target.value)} /></label>
       </div>{!editingProduct && <div className="space-y-3"><h3 className="font-semibold text-sm">Biến thể đầu tiên</h3>{variantFields(true)}</div>}<div className="flex gap-2"><button disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-white text-sm disabled:opacity-50">{busy ? 'Đang lưu…' : editingProduct ? 'Lưu sản phẩm' : 'Thêm sản phẩm'}</button>{editingProduct && <button type="button" className="rounded-lg border px-4 py-2 text-sm" onClick={() => { setEditingProduct(null); setProductForm(EMPTY_PRODUCT); }}>Hủy sửa</button>}</div></form></section>
 
       <section className="bg-white rounded-xl border p-4">
@@ -605,8 +685,8 @@ export default function AdminDashboardView({ user }) {
                 <td className="p-2 border font-mono">{o.order_code}</td>
                 <td className="p-2 border">{o.recipient_name} ({o.recipient_phone})</td>
                 <td className="p-2 border text-red-600">{formatVND(o.total_amount)}</td>
-                <td className="p-2 border">{o.payment_method} / {o.payment_status}</td>
-                <td className="p-2 border">{o.order_status}</td>
+                <td className="p-2 border">{renderPaymentBadge(o.payment_method, o.payment_status)}</td>
+                <td className="p-2 border">{renderOrderStatusBadge(o.order_status)}</td>
                 <td className="p-2 border">
                   <div className="flex flex-wrap gap-1">
                     <button type="button" disabled={orderDetailLoadingId === o.id} onClick={() => openOrderDetail(o.id)} className="px-2 py-1 rounded border disabled:opacity-50">{orderDetailLoadingId === o.id ? 'Đang tải…' : 'Chi tiết'}</button>
@@ -639,7 +719,287 @@ export default function AdminDashboardView({ user }) {
         </table>
         {!orders.length && <p className="p-3 text-sm text-slate-500">Chưa có đơn hàng.</p>}
       </section>}
-      {activeAdminPage === 'coupons' && <section className="bg-white rounded-xl border p-4 space-y-4">
+      {activeAdminPage === 'coupons' && <div className="space-y-6">
+      <section className="bg-white rounded-xl border p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Cấu hình Săn sale (Flash Sale)</h2>
+            <p className="text-xs text-slate-500">Khi tắt hoặc hết hạn, thanh Săn sale sẽ ẩn hoàn toàn khỏi trang chủ và sản phẩm trở về giảm giá thường.</p>
+          </div>
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none px-3 py-1.5 rounded-lg border bg-slate-50 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={flashSaleForm.enabled}
+              onChange={(e) => setFlashSaleForm((prev) => ({ ...prev, enabled: e.target.checked }))}
+              className="h-4 w-4 accent-blue-600"
+            />
+            <span>{flashSaleForm.enabled ? 'Đang bật Săn sale' : 'Đang tắt Săn sale'}</span>
+          </label>
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
+          {field('Tiêu đề thanh Săn sale', flashSaleForm.title, (v) => setFlashSaleForm((p) => ({ ...p, title: v })), 'text', false, { maxLength: 150 })}
+          {field('Thời gian kết thúc (để trống = cuối ngày)', flashSaleForm.endAt, (v) => setFlashSaleForm((p) => ({ ...p, endAt: v })), 'datetime-local', false)}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true); setErrorMsg(''); setNotice('');
+                try {
+                  await promotionsApi.updateFlashSale({
+                    enabled: flashSaleForm.enabled,
+                    title: flashSaleForm.title,
+                    endAt: flashSaleForm.endAt || null,
+                    productDiscounts: productDiscounts.map((item) => ({
+                      productId: item.productId,
+                      normalDiscountPercent: Number(item.normalDiscountPercent || 0),
+                      flashSaleDiscountPercent: Number(item.flashSaleDiscountPercent || 0),
+                      isFlashSale: Boolean(item.isFlashSale),
+                    })),
+                  });
+                  setNotice('Đã lưu cấu hình Săn sale & mức giảm giá.');
+                  await loadAdminData();
+                } catch (err) { setErrorMsg(messageFrom(err)); }
+                finally { setBusy(false); }
+              }}
+              className="rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-2 text-white text-sm font-medium disabled:opacity-50"
+            >
+              {busy ? 'Đang lưu…' : 'Lưu cấu hình Săn sale'}
+            </button>
+          </div>
+        </div>
+
+        <div className="admin-table-scroll">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-slate-100 text-left">
+                <th className="p-2">Sản phẩm</th>
+                <th className="p-2">Giá bán gốc</th>
+                <th className="p-2">% Giảm thường</th>
+                <th className="p-2 text-center">Tham gia Săn sale</th>
+                <th className="p-2">% Giảm Săn sale</th>
+              </tr>
+            </thead>
+            <tbody>
+              {productDiscounts.map((item) => (
+                <tr key={item.productId} className="border-t">
+                  <td className="p-2 font-medium">{item.name} <span className="text-xs text-slate-500">({item.brand})</span></td>
+                  <td className="p-2 tabular-nums">{formatVND(item.basePrice)}</td>
+                  <td className="p-2">
+                    <input
+                      type="number"
+                      min="0"
+                      max="90"
+                      value={item.normalDiscountPercent}
+                      onChange={(e) => {
+                        const val = Math.max(0, Math.min(90, Number(e.target.value || 0)));
+                        setProductDiscounts((prev) => prev.map((row) => row.productId === item.productId ? { ...row, normalDiscountPercent: val } : row));
+                      }}
+                      className="w-20 rounded border px-2 py-1 text-sm"
+                    />
+                  </td>
+                  <td className="p-2 text-center">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(item.isFlashSale)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setProductDiscounts((prev) => prev.map((row) => row.productId === item.productId ? { ...row, isFlashSale: checked } : row));
+                      }}
+                      className="h-4 w-4 accent-blue-600"
+                    />
+                  </td>
+                  <td className="p-2">
+                    <input
+                      type="number"
+                      min="0"
+                      max="90"
+                      value={item.flashSaleDiscountPercent}
+                      onChange={(e) => {
+                        const val = Math.max(0, Math.min(90, Number(e.target.value || 0)));
+                        setProductDiscounts((prev) => prev.map((row) => row.productId === item.productId ? { ...row, flashSaleDiscountPercent: val } : row));
+                      }}
+                      className="w-20 rounded border px-2 py-1 text-sm"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="bg-white rounded-xl border p-4 space-y-4">
+        <h2 className="font-bold">Quản lý Banner Slider trang chủ</h2>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true); setErrorMsg(''); setNotice('');
+            try {
+              let imageUrl = bannerForm.imageUrl;
+              if (bannerImageFile) {
+                const uploaded = await catalogApi.uploadProductImage(bannerImageFile);
+                imageUrl = uploaded.data.data.url;
+              }
+              if (!String(imageUrl || '').trim()) {
+                setErrorMsg('Vui lòng nhập URL ảnh banner hoặc tải tệp ảnh.');
+                return;
+              }
+              const payload = {
+                title: bannerForm.title,
+                subtitle: bannerForm.subtitle,
+                imageUrl,
+                linkUrl: bannerForm.linkUrl,
+                sortOrder: Number(bannerForm.sortOrder || 0),
+                isActive: Boolean(bannerForm.isActive),
+              };
+              if (editingBanner) await promotionsApi.updateBanner(editingBanner, payload);
+              else await promotionsApi.createBanner(payload);
+              setBannerForm(EMPTY_BANNER);
+              setEditingBanner(null);
+              setBannerImageFile(null);
+              setNotice('Đã lưu ảnh banner.');
+              await loadAdminData();
+            } catch (err) { setErrorMsg(messageFrom(err)); }
+            finally { setBusy(false); }
+          }}
+          className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+        >
+          {field('Tiêu đề banner (tùy chọn)', bannerForm.title, (v) => setBannerForm((p) => ({ ...p, title: v })), 'text', false, { maxLength: 150 })}
+          {field('Mô tả ngắn (tùy chọn)', bannerForm.subtitle, (v) => setBannerForm((p) => ({ ...p, subtitle: v })), 'text', false, { maxLength: 255 })}
+          {field('URL ảnh banner', bannerForm.imageUrl, (v) => setBannerForm((p) => ({ ...p, imageUrl: v })), 'url', false, { maxLength: 500 })}
+          <label className="block text-xs font-medium">
+            Tải ảnh banner (JPG/PNG/WEBP, tối đa 15 MB)
+            <input
+              className={`${inputClass} mt-1`}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                setErrorMsg('');
+                if (!file) { setBannerImageFile(null); return; }
+                if (!ALLOWED_IMAGE_TYPES.includes(file.type)) { setErrorMsg('Chỉ hỗ trợ ảnh JPG, PNG hoặc WEBP.'); e.target.value = ''; return; }
+                if (file.size > MAX_IMAGE_SIZE) { setErrorMsg('Ảnh banner không được vượt quá 15 MB.'); e.target.value = ''; return; }
+                setBannerImageFile(file);
+              }}
+            />
+          </label>
+          {field('Đường dẫn khi bấm (tùy chọn)', bannerForm.linkUrl, (v) => setBannerForm((p) => ({ ...p, linkUrl: v })), 'text', false, { maxLength: 500 })}
+          {field('Thứ tự hiển thị', bannerForm.sortOrder, (v) => setBannerForm((p) => ({ ...p, sortOrder: v })), 'number', false, { step: 1 })}
+          <label className="inline-flex items-center gap-2 text-sm font-medium pb-2">
+            <input
+              type="checkbox"
+              checked={Boolean(bannerForm.isActive)}
+              onChange={(e) => setBannerForm((p) => ({ ...p, isActive: e.target.checked }))}
+              className="h-4 w-4 accent-blue-600"
+            />
+            Hiển thị banner
+          </label>
+          <div className="flex gap-2">
+            <button disabled={busy} className="rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-2 text-white text-sm disabled:opacity-50">
+              {busy ? 'Đang lưu…' : editingBanner ? 'Lưu banner' : 'Thêm banner'}
+            </button>
+            {editingBanner && (
+              <button
+                type="button"
+                className="rounded-lg border px-4 py-2 text-sm"
+                onClick={() => { setEditingBanner(null); setBannerForm(EMPTY_BANNER); setBannerImageFile(null); }}
+              >
+                Hủy
+              </button>
+            )}
+          </div>
+        </form>
+
+        <div className="admin-table-scroll">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-slate-100 text-left">
+                <th className="p-2">Ảnh</th>
+                <th className="p-2">Tiêu đề / Mô tả</th>
+                <th className="p-2">Thứ tự</th>
+                <th className="p-2">Trạng thái</th>
+                <th className="p-2">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {banners.map((b) => (
+                <tr key={b.id} className="border-t">
+                  <td className="p-2">
+                    <img src={b.image_url} alt={b.title || 'Banner'} className="w-24 h-12 object-cover rounded border bg-slate-50" />
+                  </td>
+                  <td className="p-2">
+                    <div className="font-medium">{b.title || '—'}</div>
+                    <div className="text-xs text-slate-500">{b.subtitle || ''}</div>
+                  </td>
+                  <td className="p-2">{b.sort_order}</td>
+                  <td className="p-2">{Number(b.is_active) ? 'Đang hiển thị' : 'Đang ẩn'}</td>
+                  <td className="p-2 space-x-3 whitespace-nowrap">
+                    <button
+                      type="button"
+                      className="text-blue-700"
+                      onClick={() => {
+                        setEditingBanner(b.id);
+                        setBannerImageFile(null);
+                        setBannerForm({
+                          title: b.title || '',
+                          subtitle: b.subtitle || '',
+                          imageUrl: b.image_url || '',
+                          linkUrl: b.link_url || '',
+                          sortOrder: String(b.sort_order ?? 0),
+                          isActive: Boolean(Number(b.is_active)),
+                        });
+                      }}
+                    >
+                      Sửa
+                    </button>
+                    <button
+                      type="button"
+                      className="text-amber-700"
+                      onClick={async () => {
+                        setErrorMsg(''); setNotice('');
+                        try {
+                          await promotionsApi.updateBanner(b.id, {
+                            title: b.title,
+                            subtitle: b.subtitle,
+                            imageUrl: b.image_url,
+                            linkUrl: b.link_url,
+                            sortOrder: b.sort_order,
+                            isActive: !Number(b.is_active),
+                          });
+                          setNotice('Đã cập nhật trạng thái banner.');
+                          await loadAdminData();
+                        } catch (err) { setErrorMsg(messageFrom(err)); }
+                      }}
+                    >
+                      {Number(b.is_active) ? 'Ẩn' : 'Hiện'}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-red-700"
+                      onClick={async () => {
+                        if (!window.confirm('Xóa ảnh banner này?')) return;
+                        setErrorMsg(''); setNotice('');
+                        try {
+                          await promotionsApi.deleteBanner(b.id);
+                          setNotice('Đã xóa banner.');
+                          await loadAdminData();
+                        } catch (err) { setErrorMsg(messageFrom(err)); }
+                      }}
+                    >
+                      Xóa
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!banners.length && <p className="p-3 text-sm text-slate-500">Chưa có ảnh banner nào.</p>}
+        </div>
+      </section>
+
+      <section className="bg-white rounded-xl border p-4 space-y-4">
         <h2 className="font-bold">Quản lý khuyến mãi / voucher</h2>
         <form onSubmit={handleCouponSubmit} className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
           {field('Mã giảm giá', couponForm.code, (v) => setCouponForm((p) => ({ ...p, code: v.toUpperCase() })), 'text', true, { maxLength: 60 })}
@@ -655,7 +1015,7 @@ export default function AdminDashboardView({ user }) {
           {editingCoupon && <button type="button" className="rounded-lg border px-4 py-2 text-sm" onClick={() => { setEditingCoupon(null); setCouponForm(createEmptyCoupon()); }}>Hủy sửa</button>}
         </form>
         <div className="admin-table-scroll"><table className="w-full text-sm"><thead><tr className="bg-slate-100 text-left"><th className="p-2">Mã</th><th className="p-2">Mức giảm</th><th className="p-2">Đã dùng / lượt</th><th className="p-2">Thời gian</th><th className="p-2">Trạng thái</th><th className="p-2">Thao tác</th></tr></thead><tbody>{coupons.map((c) => <tr key={c.id} className="border-t"><td className="p-2 font-mono font-semibold">{c.code}</td><td className="p-2">{c.discount_type === 'PERCENT' ? `${c.discount_value}%` : formatVND(c.discount_value)}</td><td className="p-2">{c.used_count} / {c.quantity}</td><td className="p-2">{dateTimeInput(c.start_date).replace('T', ' ')} – {dateTimeInput(c.end_date).replace('T', ' ')}</td><td className="p-2">{Number(c.status) ? 'Đang áp dụng' : 'Đã ngừng'}</td><td className="p-2 space-x-3"><button type="button" className="text-blue-700" onClick={() => editCoupon(c)}>Sửa</button><button type="button" className="text-amber-700" onClick={async () => { const nextStatus = Number(c.status) ? 0 : 1; setErrorMsg(''); setNotice(''); try { await orderApi.updateCouponStatus(c.id, nextStatus); setNotice(nextStatus ? 'Đã kích hoạt mã giảm giá.' : 'Đã ngừng mã giảm giá.'); await loadAdminData(); } catch (e) { setErrorMsg(messageFrom(e)); } }}>{Number(c.status) ? 'Ngừng' : 'Kích hoạt'}</button></td></tr>)}</tbody></table>{!coupons.length && <p className="p-3 text-sm text-slate-500">Chưa có mã giảm giá.</p>}</div>
-      </section>}
+      </section></div>}
 
       {activeAdminPage === 'warranties' && <section className="bg-white rounded-xl border p-4 space-y-4">
         <h2 className="font-bold">Quản lý bảo hành</h2>

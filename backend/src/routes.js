@@ -10,6 +10,7 @@ const statisticsRoutes = require('./modules/statistics/statistics.routes');
 const favoritesRoutes = require('./modules/favorites/favorites.routes');
 const cartRoutes = require('./modules/cart/cart.routes');
 const uploadsRoutes = require('./modules/uploads/uploads.routes');
+const promotionsRoutes = require('./modules/promotions/promotions.routes');
 
 const router = express.Router();
 
@@ -24,5 +25,6 @@ router.use('/statistics', statisticsRoutes);
 router.use('/favorites', favoritesRoutes);
 router.use('/cart', cartRoutes);
 router.use('/uploads', uploadsRoutes);
+router.use('/promotions', promotionsRoutes);
 
 module.exports = router;

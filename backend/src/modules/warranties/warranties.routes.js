@@ -1,5 +1,4 @@
 const express = require('express');
-const crypto = require('crypto');
 const pool = require('../../config/db');
 const { authMiddleware, adminMiddleware } = require('../../middlewares/authMiddleware');
 const { sendSuccess, sendError } = require('../../utils/response');
@@ -135,81 +134,6 @@ router.get('/admin', authMiddleware, adminMiddleware, async (req, res, next) => 
     );
     return sendSuccess(res, { data: rows });
   } catch (err) { return next(err); }
-});
-
-router.post('/admin/orders/:identifier/serials/generate', authMiddleware, adminMiddleware, async (req, res, next) => {
-  const conn = await pool.getConnection();
-  try {
-    const raw = String(req.params.identifier || '').trim();
-    if (!raw) return sendError(res, { status: 400, message: 'Mã đơn hàng không hợp lệ.' });
-    const numericId = /^\d+$/.test(raw);
-    await conn.beginTransaction();
-    const [orders] = await conn.query(
-      numericId ? 'SELECT id, order_code, recipient_phone, order_status FROM orders WHERE id = ? FOR UPDATE'
-        : 'SELECT id, order_code, recipient_phone, order_status FROM orders WHERE UPPER(order_code) = ? FOR UPDATE',
-      [numericId ? Number(raw) : raw.toUpperCase()]
-    );
-    if (!orders.length) {
-      await conn.rollback();
-      return sendError(res, { status: 404, message: 'Không tìm thấy đơn hàng.' });
-    }
-    const order = orders[0];
-    if (order.order_status === 'CANCELLED') {
-      await conn.rollback();
-      return sendError(res, { status: 409, message: 'Không thể tạo Serial cho đơn hàng đã hủy.' });
-    }
-
-    const [[items], [existing]] = await Promise.all([
-      conn.query('SELECT product_id, variant_id, quantity FROM order_details WHERE order_id = ? ORDER BY id ASC', [order.id]),
-      conn.query('SELECT serial_number, product_id, variant_id FROM warranties WHERE order_id = ? FOR UPDATE', [order.id]),
-    ]);
-    if (!items.length) {
-      await conn.rollback();
-      return sendError(res, { status: 409, message: 'Đơn hàng chưa có sản phẩm để gắn Serial.' });
-    }
-
-    const counts = new Map();
-    for (const warranty of existing) {
-      const key = `${warranty.product_id}:${warranty.variant_id ?? ''}`;
-      counts.set(key, (counts.get(key) || 0) + 1);
-    }
-    const created = [];
-    for (const item of items) {
-      const key = `${item.product_id}:${item.variant_id ?? ''}`;
-      let missing = Math.max(0, Number(item.quantity) - (counts.get(key) || 0));
-      while (missing > 0) {
-        let inserted = false;
-        for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
-          const serial = `NT-${crypto.randomBytes(10).toString('hex').toUpperCase()}`;
-          try {
-            const [result] = await conn.query(
-              `INSERT INTO warranties (serial_number, order_id, product_id, variant_id, customer_phone, start_date, end_date, status, note)
-               VALUES (?, ?, ?, ?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 2 YEAR), 'ACTIVE', ?)` ,
-              [serial, order.id, item.product_id, item.variant_id, order.recipient_phone || null, `Serial tự sinh cho đơn ${order.order_code}.`]
-            );
-            created.push({ id: result.insertId, serialNumber: serial, productId: item.product_id, variantId: item.variant_id });
-            inserted = true;
-          } catch (err) {
-            if (err.code !== 'ER_DUP_ENTRY') throw err;
-          }
-        }
-        if (!inserted) throw new Error('Không thể tạo Serial duy nhất sau nhiều lần thử.');
-        missing -= 1;
-        counts.set(key, (counts.get(key) || 0) + 1);
-      }
-    }
-
-    await conn.commit();
-    return sendSuccess(res, {
-      message: created.length ? `Đã tự sinh ${created.length} mã Serial/IMEI cho đơn ${order.order_code}.` : 'Các máy trong đơn đã có đủ mã Serial/IMEI.',
-      data: { orderCode: order.order_code, created },
-    });
-  } catch (err) {
-    try { await conn.rollback(); } catch { /* Ignore rollback errors. */ }
-    return next(err);
-  } finally {
-    conn.release();
-  }
 });
 
 router.post('/admin', authMiddleware, adminMiddleware, async (req, res, next) => {

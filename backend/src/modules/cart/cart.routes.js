@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../../config/db');
 const { authMiddleware } = require('../../middlewares/authMiddleware');
 const { sendSuccess, sendError } = require('../../utils/response');
+const promotionsService = require('../promotions/promotions.service');
 
 const router = express.Router();
 
@@ -38,31 +39,40 @@ async function getUserCartSummary(userId) {
     [userId]
   );
 
+  const promoState = await promotionsService.getPromotionState();
   let subtotal = 0;
   let totalItems = 0;
-  const items = rows.map((r) => {
-    const price = Number(r.unitPrice || 0);
-    const qty = Number(r.quantity || 0);
-    const lineTotal = price * qty;
-    const isAvailable = Number(r.productStatus) === 1 && Number(r.variantStatus) === 1 && Number(r.maxStock) > 0;
-    subtotal += lineTotal;
-    totalItems += qty;
+  const items = await Promise.all(
+    rows.map(async (r) => {
+      const price = await promotionsService.getVariantFinalPrice(
+        pool,
+        r.productId,
+        r.variantId,
+        r.unitPrice,
+        promoState
+      );
+      const qty = Number(r.quantity || 0);
+      const lineTotal = price * qty;
+      const isAvailable = Number(r.productStatus) === 1 && Number(r.variantStatus) === 1 && Number(r.maxStock) > 0;
+      subtotal += lineTotal;
+      totalItems += qty;
 
-    return {
-      cartId: r.cart_id,
-      productId: r.productId,
-      variantId: r.variantId,
-      productName: r.productName,
-      brand: r.brand,
-      thumbnailUrl: r.thumbnailUrl,
-      specText: `${r.cpu} / ${r.ram} / ${r.ssd}${r.color ? ` (${r.color})` : ''}`,
-      price,
-      quantity: qty,
-      lineTotal,
-      maxStock: Number(r.maxStock || 0),
-      isAvailable,
-    };
-  });
+      return {
+        cartId: r.cart_id,
+        productId: r.productId,
+        variantId: r.variantId,
+        productName: r.productName,
+        brand: r.brand,
+        thumbnailUrl: r.thumbnailUrl,
+        specText: `${r.cpu} / ${r.ram} / ${r.ssd}${r.color ? ` (${r.color})` : ''}`,
+        price,
+        quantity: qty,
+        lineTotal,
+        maxStock: Number(r.maxStock || 0),
+        isAvailable,
+      };
+    })
+  );
 
   return {
     items,

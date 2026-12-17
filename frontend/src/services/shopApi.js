@@ -76,11 +76,19 @@ export const warrantyApi = {
   lookup: (q) => api.get('/warranties/lookup', { params: { q } }),
   listAdmin: (q = '') => api.get('/warranties/admin', { params: { q } }),
   create: (payload) => api.post('/warranties/admin', payload),
-  generateOrderSerials: (orderIdentifier) => api.post(`/warranties/admin/orders/${encodeURIComponent(orderIdentifier)}/serials/generate`),
   update: (id, payload) => api.patch(`/warranties/${id}`, payload),
 };
 
 export const statsApi = {
   getSummary: (params) => api.get('/statistics/summary', { params }),
   exportExcel: (params) => api.get('/statistics/export-xlsx', { params, responseType: 'blob' }),
+};
+
+export const promotionsApi = {
+  getPublic: () => api.get('/promotions/public'),
+  getAdmin: () => api.get('/promotions/admin'),
+  updateFlashSale: (payload) => api.put('/promotions/admin/flash-sale', payload),
+  createBanner: (payload) => api.post('/promotions/admin/banners', payload),
+  updateBanner: (id, payload) => api.put(`/promotions/admin/banners/${id}`, payload),
+  deleteBanner: (id) => api.delete(`/promotions/admin/banners/${id}`),
 };

@@ -1,6 +1,7 @@
 const pool = require('../../config/db');
 const { getCache, setCache, delCacheByPrefix } = require('../../config/redis');
 const { buildProductListCacheKey, expandUsageTerms, stripVietnamese } = require('./products.validation');
+const promotionsService = require('../promotions/promotions.service');
 
 const PRODUCT_LIST_CACHE_TTL = 180;
 const FILTER_OPTIONS_CACHE_TTL = 600;
@@ -184,8 +185,75 @@ async function listProducts(filters) {
     [...params, filters.limit, filters.offset]
   );
 
+  const promoState = await promotionsService.getPromotionState();
+  const productIds = rows.map((r) => r.id);
+  const variantsByProduct = new Map();
+  if (productIds.length > 0) {
+    const [variantRows] = await pool.query(
+      `SELECT id, product_id, price
+       FROM product_variants
+       WHERE product_id IN (${productIds.map(() => '?').join(',')}) AND status = 1
+       ORDER BY id ASC`,
+      productIds
+    );
+    for (const vr of variantRows) {
+      if (!variantsByProduct.has(vr.product_id)) variantsByProduct.set(vr.product_id, []);
+      variantsByProduct.get(vr.product_id).push(vr);
+    }
+  }
+
+  const enrichedRows = rows.map((row) => {
+    const prodVariants = variantsByProduct.get(row.id) || [];
+    const discountRow = promoState.discountMap.get(Number(row.id));
+
+    if (prodVariants.length > 0) {
+      const pricedVariants = prodVariants.map((v, idx) => {
+        const pct = promotionsService.computeVariantDiscountPercent({
+          discountRow,
+          variantIndex: idx,
+          flashSaleActive: promoState.flashSaleActive,
+        });
+        return promotionsService.calculateDiscountedPrice(v.price, pct);
+      });
+      pricedVariants.sort((a, b) => a.finalPrice - b.finalPrice);
+      const best = pricedVariants[0];
+      return {
+        ...row,
+        effective_price: best.finalPrice,
+        original_price: best.originalPrice,
+        discount_percent: best.discountPercent,
+      };
+    }
+
+    const fallbackPct = promotionsService.computeVariantDiscountPercent({
+      discountRow,
+      variantIndex: 0,
+      flashSaleActive: promoState.flashSaleActive,
+    });
+    const priced = promotionsService.calculateDiscountedPrice(row.base_price, fallbackPct);
+    return {
+      ...row,
+      effective_price: priced.finalPrice,
+      original_price: priced.originalPrice,
+      discount_percent: priced.discountPercent,
+    };
+  });
+
+  if (filters.sort === 'discount') {
+    enrichedRows.sort(
+      (a, b) =>
+        Number(b.discount_percent || 0) - Number(a.discount_percent || 0) ||
+        Number(b.is_featured || 0) - Number(a.is_featured || 0) ||
+        Number(b.id) - Number(a.id)
+    );
+  } else if (filters.sort === 'price_asc') {
+    enrichedRows.sort((a, b) => Number(a.effective_price) - Number(b.effective_price) || Number(b.id) - Number(a.id));
+  } else if (filters.sort === 'price_desc') {
+    enrichedRows.sort((a, b) => Number(b.effective_price) - Number(a.effective_price) || Number(b.id) - Number(a.id));
+  }
+
   const payload = {
-    data: rows,
+    data: enrichedRows,
     meta: {
       page: filters.page,
       limit: filters.limit,
@@ -375,18 +443,44 @@ async function getProductDetail(productId) {
     images.unshift({ id: 0, image_url: product.thumbnail_url, sort_order: -1 });
   }
 
-  const activeVariants = variants.filter((v) => Number(v.status) !== 0);
+  const promoState = await promotionsService.getPromotionState();
+  const discountRow = promoState.discountMap.get(Number(product.id));
+  let activeIdx = 0;
+  const enrichedVariants = variants.map((v) => {
+    const isActive = Number(v.status) !== 0;
+    const idx = isActive ? activeIdx++ : 0;
+    const pct = isActive
+      ? promotionsService.computeVariantDiscountPercent({
+          discountRow,
+          variantIndex: idx,
+          flashSaleActive: promoState.flashSaleActive,
+        })
+      : 0;
+    const priced = promotionsService.calculateDiscountedPrice(v.price, pct);
+    return {
+      ...v,
+      list_price: Number(v.price),
+      price: priced.finalPrice,
+      original_price: priced.originalPrice,
+      discount_percent: priced.discountPercent,
+    };
+  });
+
+  const activeVariants = enrichedVariants.filter((v) => Number(v.status) !== 0);
   const totalStock = activeVariants.reduce((sum, v) => sum + Math.max(0, Number(v.stock_quantity || 0)), 0);
-  const effectivePrice =
+  const cheapestVariant =
     activeVariants.length > 0
-      ? Math.min(...activeVariants.map((v) => Number(v.price)))
-      : Number(product.base_price || 0);
+      ? [...activeVariants].sort((a, b) => Number(a.price) - Number(b.price))[0]
+      : null;
+  const effectivePrice = cheapestVariant ? Number(cheapestVariant.price) : Number(product.base_price || 0);
 
   return {
     ...product,
     effective_price: effectivePrice,
+    original_price: cheapestVariant ? cheapestVariant.original_price : null,
+    discount_percent: cheapestVariant ? cheapestVariant.discount_percent : 0,
     total_stock: totalStock,
-    variants,
+    variants: enrichedVariants,
     images,
   };
 }
@@ -423,23 +517,45 @@ async function compareProducts(productIds) {
     variantsByProduct.get(v.product_id).push(v);
   }
 
+  const promoState = await promotionsService.getPromotionState();
   const productMap = new Map(products.map((p) => [p.id, p]));
   return productIds
     .map((id) => productMap.get(id))
     .filter(Boolean)
     .map((product) => {
-      const prodVariants = variantsByProduct.get(product.id) || [];
+      const rawVariants = variantsByProduct.get(product.id) || [];
+      const discountRow = promoState.discountMap.get(Number(product.id));
+      let activeIdx = 0;
+      const prodVariants = rawVariants.map((v) => {
+        const isActive = Number(v.status) !== 0;
+        const idx = isActive ? activeIdx++ : 0;
+        const pct = isActive
+          ? promotionsService.computeVariantDiscountPercent({
+              discountRow,
+              variantIndex: idx,
+              flashSaleActive: promoState.flashSaleActive,
+            })
+          : 0;
+        const priced = promotionsService.calculateDiscountedPrice(v.price, pct);
+        return {
+          ...v,
+          list_price: Number(v.price),
+          price: priced.finalPrice,
+          original_price: priced.originalPrice,
+          discount_percent: priced.discountPercent,
+        };
+      });
       const activeVariants = prodVariants.filter((v) => Number(v.status) !== 0);
       const defaultVariant = activeVariants[0] || prodVariants[0] || null;
       const totalStock = activeVariants.reduce((sum, v) => sum + Math.max(0, Number(v.stock_quantity || 0)), 0);
-      const effectivePrice =
-        activeVariants.length > 0
-          ? Math.min(...activeVariants.map((v) => Number(v.price)))
-          : Number(product.base_price || 0);
+      const cheapest = activeVariants.length > 0 ? [...activeVariants].sort((a, b) => Number(a.price) - Number(b.price))[0] : null;
+      const effectivePrice = cheapest ? Number(cheapest.price) : Number(product.base_price || 0);
 
       return {
         ...product,
         effective_price: effectivePrice,
+        original_price: cheapest ? cheapest.original_price : null,
+        discount_percent: cheapest ? cheapest.discount_percent : 0,
         total_stock: totalStock,
         defaultVariant,
         variants: prodVariants,
@@ -447,9 +563,25 @@ async function compareProducts(productIds) {
     });
 }
 
+async function syncProductBasePrice(executor, productId) {
+  const [rows] = await executor.query(
+    `SELECT MIN(price) AS min_price
+     FROM product_variants
+     WHERE product_id = ? AND status = 1`,
+    [productId]
+  );
+  const minPrice = rows[0]?.min_price;
+  if (minPrice !== null && minPrice !== undefined) {
+    await executor.query('UPDATE products SET base_price = ? WHERE id = ?', [Number(minPrice), productId]);
+    return Number(minPrice);
+  }
+  return null;
+}
+
 module.exports = {
   toSlug,
   invalidateCatalogCaches,
+  syncProductBasePrice,
   listProducts,
   getHomepageShowcase,
   getFilterOptions,

@@ -320,6 +320,44 @@ router.patch('/:id/status', authMiddleware, adminMiddleware, async (req, res, ne
       });
     }
 
+    if (nextStatus === 'SHIPPING') {
+      const [[orderItems], [warrantyRows]] = await Promise.all([
+        conn.query(
+          'SELECT product_id, variant_id, quantity FROM order_details WHERE order_id = ? ORDER BY id ASC',
+          [orderId]
+        ),
+        conn.query(
+          "SELECT product_id, variant_id FROM warranties WHERE order_id = ? AND status <> 'VOID' FOR UPDATE",
+          [orderId]
+        ),
+      ]);
+
+      const assignedCounts = new Map();
+      for (const w of warrantyRows) {
+        const key = `${w.product_id}:${w.variant_id ?? ''}`;
+        assignedCounts.set(key, (assignedCounts.get(key) || 0) + 1);
+      }
+
+      let totalRequired = 0;
+      let totalAssigned = 0;
+      for (const item of orderItems) {
+        const qty = Math.max(0, Number(item.quantity || 0));
+        const key = `${item.product_id}:${item.variant_id ?? ''}`;
+        const assignedForItem = Math.min(qty, assignedCounts.get(key) || 0);
+        totalRequired += qty;
+        totalAssigned += assignedForItem;
+      }
+
+      if (totalRequired === 0 || totalAssigned < totalRequired) {
+        await conn.rollback();
+        const missing = Math.max(0, totalRequired - totalAssigned);
+        return sendError(res, {
+          status: 422,
+          message: `Đơn hàng còn thiếu ${missing} mã Serial/IMEI (${totalAssigned}/${totalRequired} máy đã gắn Serial). Vui lòng nhập đủ mã Serial trước khi chuyển sang Giao hàng.`,
+        });
+      }
+    }
+
     if (nextStatus === 'CANCELLED') {
       const [details] = await conn.query('SELECT variant_id, quantity FROM order_details WHERE order_id = ?', [orderId]);
       for (const d of details) {

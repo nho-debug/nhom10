@@ -1,6 +1,7 @@
 const pool = require('../../config/db');
 const { delCacheByPrefix } = require('../../config/redis');
 const couponsService = require('../coupons/coupons.service');
+const promotionsService = require('../promotions/promotions.service');
 
 const PHONE_REGEX = /^(0|\+84)[0-9]{9,10}$/;
 
@@ -94,6 +95,7 @@ async function createOrder(userId, body) {
   try {
     await conn.beginTransaction();
 
+    const promoState = await promotionsService.getPromotionState();
     let subtotal = 0;
     const normalizedItems = [];
 
@@ -122,7 +124,13 @@ async function createOrder(userId, body) {
         );
       }
 
-      const unitPrice = Number(v.price);
+      const unitPrice = await promotionsService.getVariantFinalPrice(
+        conn,
+        v.product_id,
+        v.id,
+        v.price,
+        promoState
+      );
       const lineTotal = unitPrice * item.quantity;
       subtotal += lineTotal;
 
